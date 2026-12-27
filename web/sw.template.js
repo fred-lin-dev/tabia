@@ -4,7 +4,18 @@ const FILES = __FILES__;
 
 self.addEventListener('install', (e) => {
   self.skipWaiting(); // la page ouverte a déjà tout chargé, elle n'est pas dérangée
-  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(['./', ...FILES].map((f) => new Request(f, { cache: 'reload' })))));
+  e.waitUntil((async () => {
+    // Ces noms changent avec leur contenu : on reprend la copie déjà présente,
+    // pour ne pas retélécharger Stockfish à chaque mise à jour.
+    const kept = new Map();
+    for (const f of FILES.filter((f) => /^(assets|stockfish-)/.test(f))) {
+      const old = await caches.match(f);
+      if (old) kept.set(f, old);
+    }
+    const c = await caches.open(VERSION);
+    await c.addAll(['./', ...FILES].filter((f) => !kept.has(f)).map((f) => new Request(f, { cache: 'reload' })));
+    for (const [f, res] of kept) await c.put(f, res);
+  })());
 });
 
 self.addEventListener('activate', (e) => {

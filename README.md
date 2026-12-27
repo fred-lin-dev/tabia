@@ -34,6 +34,13 @@ de tes parties qui arrivent à chaque position. Une réponse qui rejoint une
 position déjà préparée n'est pas un trou. Les statistiques sont gardées 90 jours
 sur l'appareil et ne sont pas synchronisées.
 
+## Stockfish
+
+Dans le répertoire, le bouton **Stockfish** affiche les trois meilleurs coups de
+la position. Il tourne sur l'appareil, même hors connexion. C'est la version
+légère de [Stockfish.js](https://github.com/nmrugg/stockfish.js), reprise dans
+`web/public/stockfish-19.0.2/`. L'évaluation est du point de vue des Blancs.
+
 ## Fonctionnement
 
 - Une carte est une position où c'est à toi de jouer. Deux ordres de coups qui
@@ -78,12 +85,12 @@ Puis, dans `web/` : `npm ci` et `npm run dev`. Tests du cœur : `cargo test`.
 | `src/core.rs` | état, planification, fusion |
 | `src/lib.rs` | lien WebAssembly |
 | `web/src/sync.ts` | échanges avec GitHub |
+| `web/src/engine.ts` | dialogue avec Stockfish |
 | `web/src/lichess.ts` | connexion et statistiques Lichess |
 | `web/src/` | interface (chessground) |
 
 ## Suite prévue
 
-1. Stockfish et parties de maîtres pour choisir un coup.
-2. Import de tes parties pour voir où tu sors du répertoire.
+1. Import de tes parties pour voir où tu sors du répertoire.
 
 Licence GPL-3.0-or-later, comme shakmaty et chessground.

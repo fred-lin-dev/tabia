@@ -1,4 +1,5 @@
 import { api, type Line, type Side } from './api';
+import { engineBlock } from './engineview';
 import type { View } from './main';
 import { $, Board, esc, moveNumber, plural, report, san, sideName, squares, toast, toDests } from './ui';
 
@@ -24,6 +25,7 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
         <a class="button" data-side="white" href="#/repertoire/white"><i class="disc white"></i>Blancs</a>
         <a class="button" data-side="black" href="#/repertoire/black"><i class="disc black"></i>Noirs</a>
       </div>
+      <div class="engine"></div>
       <div class="content"></div>
       <div class="row files"><button data-do="import">Importer un PGN</button><button data-do="export">Exporter</button></div>
     </section>
@@ -31,6 +33,11 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
   const board = new Board($('.board', app));
   const content = $('.content', app);
   board.onMove = (uci) => go([...moves, uci]);
+  let best: string | null = null;
+  const engine = engineBlock($('.engine', app), (uci) => go([...moves, uci]), (uci) => {
+    best = uci;
+    if (line) drawArrows(line);
+  });
   app.querySelectorAll<HTMLElement>('[data-go]').forEach((b) => (b.onclick = () => step(b.dataset.go!)));
   $('[data-do=import]', app).onclick = openImport;
   $('[data-do=export]', app).onclick = async () => {
@@ -89,10 +96,9 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
       check: l.check,
       lastMove: last ? squares(last.uci) : undefined,
       movable: { color: l.turn, dests: toDests(l.dests) },
-      drawable: {
-        autoShapes: l.moves.map((m) => ({ orig: squares(m.uci)[0], dest: squares(m.uci)[1], brush: mine ? 'green' : 'blue' })),
-      },
     });
+    engine.show(l);
+    drawArrows(l);
     app.querySelectorAll<HTMLElement>('[data-side]').forEach((a) => a.setAttribute('aria-current', String(a.dataset.side === side)));
 
     const unsaved = l.nodes.filter((n) => !n.saved).length;
@@ -128,6 +134,14 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
       const forSide = side;
       note.onchange = () => api.setNote(forSide, l.key, note.value).then(() => toast('Note enregistrée.'), report);
     }
+  }
+
+  /** Tes coups enregistrés, plus le meilleur de Stockfish en jaune. */
+  function drawArrows(l: Line) {
+    const arrow = (uci: string, brush: string) => ({ orig: squares(uci)[0], dest: squares(uci)[1], brush });
+    const saved = l.moves.map((m) => arrow(m.uci, l.turn === side ? 'green' : 'blue'));
+    const extra = best && !l.moves.some((m) => m.uci === best) ? [arrow(best, 'yellow')] : [];
+    board.set({ drawable: { autoShapes: [...extra, ...saved] } });
   }
 
   async function saveLine() {
@@ -198,7 +212,10 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
 
   load();
   return {
-    leave: () => (alive = false),
+    leave: () => {
+      alive = false;
+      engine.leave();
+    },
     // On ne redessine pas sous les doigts de quelqu'un qui écrit une note.
     refresh: () => void (document.activeElement?.tagName !== 'TEXTAREA' && load()),
     update: (parts) => {

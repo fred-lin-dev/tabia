@@ -139,5 +139,6 @@ export const api = {
     change<ImportReport>({ do: 'import', side, pgn, max_moves }),
   addPositionStats: (stats: PositionStats[], reset: boolean) => call<null>({ do: 'add_position_stats', stats, reset }),
   gaps: (side: Side, one_in: number) => call<Gaps>({ do: 'gaps', side, one_in }),
+  sans: (key: string, moves: string[]) => call<string[]>({ do: 'sans', key, moves }),
   export: async (side: Side) => call<string>({ do: 'export', side }),
 };

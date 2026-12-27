@@ -52,6 +52,18 @@ pub fn play(pos: &mut Chess, m: Move) -> Played {
     Played { uci, san, from_key, to_key: key(pos) }
 }
 
+/// Notation d'une suite de coups jouée depuis `key`.
+pub fn sans(key: &str, moves: &[String]) -> Result<Vec<String>> {
+    let mut pos = from_key(key)?;
+    moves
+        .iter()
+        .map(|uci| {
+            let m = parse_uci(&pos, uci)?;
+            Ok(play(&mut pos, m).san)
+        })
+        .collect()
+}
+
 /// Cases d'arrivée légales par case de départ, au format attendu par chessground.
 pub fn dests(pos: &Chess) -> BTreeMap<String, Vec<String>> {
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();

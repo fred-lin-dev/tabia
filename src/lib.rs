@@ -26,6 +26,7 @@ enum Request {
     Answer(Answered),
     Import { side: Side, pgn: String, max_moves: usize },
     Export { side: Side },
+    Sans { key: String, moves: Vec<String> },
     AddPositionStats { stats: Vec<PositionStats>, reset: bool },
     Gaps { side: Side, one_in: u32 },
     Files,
@@ -79,6 +80,7 @@ impl Tabia {
                 json(c.import(side, &pgn, max_moves.clamp(1, 200) * 2, now)?)
             }
             Request::Export { side } => json(c.export(side)),
+            Request::Sans { key, moves } => json(chess::sans(&key, &moves)?),
             Request::AddPositionStats { stats, reset } => {
                 c.add_position_stats(stats, reset)?;
                 json(())
