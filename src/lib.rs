@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
 use chess::Side;
-use core::{Answered, Clock, Core};
+use core::{Answered, Clock, Core, PositionStats};
 
 #[derive(Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
@@ -26,6 +26,8 @@ enum Request {
     Answer(Answered),
     Import { side: Side, pgn: String, max_moves: usize },
     Export { side: Side },
+    AddPositionStats { stats: Vec<PositionStats>, reset: bool },
+    Gaps { side: Side, one_in: u32 },
     Files,
     TakeDirty,
     Merge { files: Vec<(String, String)> },
@@ -77,6 +79,11 @@ impl Tabia {
                 json(c.import(side, &pgn, max_moves.clamp(1, 200) * 2, now)?)
             }
             Request::Export { side } => json(c.export(side)),
+            Request::AddPositionStats { stats, reset } => {
+                c.add_position_stats(stats, reset)?;
+                json(())
+            }
+            Request::Gaps { side, one_in } => json(c.gaps(side, one_in)),
             Request::Files => json(c.files()?),
             Request::TakeDirty => json(c.take_dirty()?),
             Request::Merge { files } => json(c.merge(&files)?),

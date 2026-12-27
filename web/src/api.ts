@@ -49,6 +49,18 @@ export interface ImportReport {
   ambiguous: number;
 }
 
+export interface Gaps {
+  gaps: { path: string[]; line: string[]; chance: number }[];
+  next: string | null;
+  explored: number;
+}
+
+export interface PositionStats {
+  key: string;
+  total: number;
+  moves: [string, number][];
+}
+
 export interface CoreFile {
   path: string;
   text: string;
@@ -125,5 +137,7 @@ export const api = {
     change<boolean>({ do: 'answer', id: newId(), side: c.side, key: c.key, rating, played, version: c.version }),
   import: (side: Side, pgn: string, max_moves: number) =>
     change<ImportReport>({ do: 'import', side, pgn, max_moves }),
+  addPositionStats: (stats: PositionStats[], reset: boolean) => call<null>({ do: 'add_position_stats', stats, reset }),
+  gaps: (side: Side, one_in: number) => call<Gaps>({ do: 'gaps', side, one_in }),
   export: async (side: Side) => call<string>({ do: 'export', side }),
 };

@@ -3,7 +3,9 @@ import 'chessground/assets/chessground.brown.css';
 import 'chessground/assets/chessground.cburnett.css';
 import './style.css';
 import { onChange, reload, start, type Side } from './api';
+import { gaps } from './gaps';
 import { home } from './home';
+import { finishLogin } from './lichess';
 import { repertoire } from './repertoire';
 import { review } from './review';
 import { onStatus, soon, sync } from './sync';
@@ -28,9 +30,10 @@ function route() {
   const side = parts[1] === 'white' || parts[1] === 'black' ? (parts[1] as Side) : undefined;
   if (parts[0] === 'repertoire') view = repertoire(app, side ?? 'white', parts[2] ?? '');
   else if (parts[0] === 'revision') view = review(app, side);
+  else if (parts[0] === 'trous') view = gaps(app, side ?? 'white');
   else view = home(app);
   document.querySelectorAll<HTMLElement>('[data-nav]').forEach((a) => {
-    const on = a.dataset.nav === (parts[0] === 'repertoire' ? 'repertoire' : 'home');
+    const on = a.dataset.nav === (parts[0] === 'repertoire' || parts[0] === 'trous' ? parts[0] : 'home');
     if (on) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   });
@@ -67,6 +70,7 @@ async function main() {
     sync();
   });
   addEventListener('online', () => sync());
+  await finishLogin().catch((e) => toast((e as Error).message));
   route();
   sync();
 }

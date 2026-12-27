@@ -217,6 +217,43 @@ pub struct Answered {
     pub version: i64,
 }
 
+/// Réponse fréquente sans suite préparée.
+#[derive(Serialize)]
+pub struct Gap {
+    pub path: Vec<String>,
+    pub line: Vec<String>,
+    /// Part de tes parties qui passent par là, si tu suis ton répertoire.
+    pub chance: f64,
+    #[serde(skip)]
+    best: f64,
+}
+
+#[derive(Serialize)]
+pub struct Gaps {
+    pub gaps: Vec<Gap>,
+    /// Prochaine position dont il faut demander les statistiques.
+    pub next: Option<String>,
+    pub explored: usize,
+}
+
+/// Statistiques d'une position : total des parties, puis (coup, parties).
+#[derive(Deserialize)]
+pub struct PositionStats {
+    pub key: String,
+    pub total: u64,
+    pub moves: Vec<(String, u64)>,
+}
+
+struct Reply {
+    uci: String,
+    san: String,
+    to_key: String,
+    share: f64,
+}
+
+/// En dessous, les pourcentages ne veulent plus rien dire.
+const MIN_GAMES: u64 = 50;
+
 type PosId = (Side, String);
 
 struct MoveRec {
@@ -275,6 +312,8 @@ pub struct Core {
     replay: Replay,
     last_at: i64,
     dirty: BTreeSet<String>,
+    /// Réponses jouées par position, d'après Lichess. Ni enregistré ni synchronisé ici.
+    replies: HashMap<String, Vec<Reply>>,
 }
 
 impl Default for Core {
@@ -287,6 +326,7 @@ impl Default for Core {
             replay: Replay::default(),
             last_at: 0,
             dirty: BTreeSet::new(),
+            replies: HashMap::new(),
         }
     }
 }
@@ -603,6 +643,116 @@ impl Core {
         }
     }
 
+    // ---- Trous du répertoire
+
+    pub fn add_position_stats(&mut self, stats: Vec<PositionStats>, reset: bool) -> Result<()> {
+        if reset {
+            self.replies.clear();
+        }
+        for s in stats {
+            let pos = chess::from_key(&s.key)?;
+            let mut replies = Vec::new();
+            if s.total >= MIN_GAMES {
+                for (uci, n) in s.moves {
+                    // Lichess écrit les roques « roi prend tour » : `play` les normalise.
+                    let m = chess::parse_uci(&pos, &uci)?;
+                    let p = chess::play(&mut pos.clone(), m);
+                    let share = n as f64 / s.total as f64;
+                    replies.push(Reply { uci: p.uci, san: p.san, to_key: p.to_key, share });
+                }
+            }
+            self.replies.insert(s.key, replies);
+        }
+        Ok(())
+    }
+
+    /// Cherche les réponses vues dans au moins une partie sur `one_in`.
+    ///
+    /// On part du début avec une probabilité de 1, partagée à chaque coup
+    /// adverse selon les statistiques, et entre tes coups s'il y en a plusieurs.
+    /// Les chemins qui se rejoignent s'additionnent.
+    pub fn gaps(&self, side: Side, one_in: u32) -> Gaps {
+        let min = 1.0 / f64::from(one_in.max(1));
+        let graph = self.graph(side);
+        let start = chess::start_key();
+        let mut reach: HashMap<&str, f64> = HashMap::new();
+        let mut waiting: HashMap<&str, f64> = HashMap::from([(start.as_str(), 1.0)]);
+        // La borne protège des boucles de coups (allers-retours de cavalier).
+        for _ in 0..20_000 {
+            let Some((&key, &p)) =
+                waiting.iter().max_by(|a, b| a.1.total_cmp(b.1).then_with(|| b.0.cmp(a.0)))
+            else {
+                break;
+            };
+            if p < min / 10.0 {
+                break;
+            }
+            waiting.remove(key);
+            *reach.entry(key).or_default() += p;
+            let moves = graph.moves(key);
+            if chess::turn_of(key) == side {
+                for e in moves {
+                    *waiting.entry(&e.to_key).or_default() += p / moves.len() as f64;
+                }
+            } else {
+                for r in self.replies.get(key).into_iter().flatten() {
+                    // Une réponse non prévue mais qui rejoint une position préparée est couverte.
+                    let known = moves.iter().any(|e| e.uci == r.uci);
+                    if known || !graph.moves(&r.to_key).is_empty() {
+                        *waiting.entry(&r.to_key).or_default() += p * r.share;
+                    }
+                }
+            }
+        }
+
+        let parents = graph.parents();
+        let mut found: HashMap<&str, Gap> = HashMap::new();
+        let gap = |chance: f64, steps: Vec<(String, String)>| {
+            let (path, line) = steps.into_iter().unzip();
+            Gap { path, line, chance, best: chance }
+        };
+        let mut merge = |to, gap: Gap| match found.get_mut(to) {
+            Some(g) => {
+                let (chance, best) = (g.chance + gap.chance, g.best);
+                if gap.best > best {
+                    *g = gap;
+                }
+                g.chance = chance;
+            }
+            None => {
+                found.insert(to, gap);
+            }
+        };
+        let (mut next, mut explored): (Option<(&str, f64)>, usize) = (None, 0);
+        for (&key, &p) in &reach {
+            if chess::turn_of(key) == side {
+                // Position enregistrée où ta réponse manque.
+                if graph.moves(key).is_empty() {
+                    merge(key, gap(p, shortest_path(key, &parents)));
+                }
+                continue;
+            }
+            let Some(replies) = self.replies.get(key) else {
+                if p >= min && next.is_none_or(|(k, q)| (p, k) > (q, key)) {
+                    next = Some((key, p));
+                }
+                continue;
+            };
+            explored += usize::from(p >= min);
+            for r in replies {
+                let saved = graph.moves(key).iter().any(|e| e.uci == r.uci);
+                if !saved && graph.moves(&r.to_key).is_empty() {
+                    let mut steps = shortest_path(key, &parents);
+                    steps.push((r.uci.clone(), r.san.clone()));
+                    merge(&r.to_key, gap(p * r.share, steps));
+                }
+            }
+        }
+        let mut gaps: Vec<Gap> = found.into_values().filter(|g| g.chance >= min).collect();
+        gaps.sort_by(|a, b| b.chance.total_cmp(&a.chance).then_with(|| a.path.cmp(&b.path)));
+        Gaps { gaps, next: next.map(|n| n.0.to_string()), explored }
+    }
+
     // ---- Fichiers et fusion
 
     /// Tous les fichiers. Leur contenu ne dépend que de l'état : deux appareils
@@ -755,6 +905,20 @@ impl Replay {
         let next = fsrs.next(card.unwrap_or_else(|| new_card(now)), now, rating).card;
         self.cards.insert(id, next);
     }
+}
+
+/// Le chemin le plus court vers `key`, en (coup, notation).
+fn shortest_path<'a>(
+    mut key: &'a str,
+    parents: &HashMap<&'a str, (&'a str, &'a Edge)>,
+) -> Vec<(String, String)> {
+    let mut steps = Vec::new();
+    while let Some((from, e)) = parents.get(key) {
+        steps.push((e.uci.clone(), e.san.clone()));
+        key = from;
+    }
+    steps.reverse();
+    steps
 }
 
 /// Un ordre de coups menant à `key`, tiré au sort parmi ceux du répertoire.
@@ -1022,6 +1186,75 @@ mod tests {
         assert_eq!(edges(&s, Side::White), edges(&t, Side::White), "{text}");
         assert_eq!(t.export(Side::White).matches('{').count(), 2);
         assert_eq!(t.import(Side::White, &text, 200, T0).unwrap().added, 0);
+    }
+
+    fn stats(s: &mut Core, line: &str, total: u64, moves: &[(&str, u64)]) {
+        let key = s.line(Side::White, &uci(line)).unwrap().key;
+        let moves = moves.iter().map(|(m, n)| (m.to_string(), *n)).collect();
+        s.add_position_stats(vec![PositionStats { key, total, moves }], false).unwrap();
+    }
+
+    fn found(g: &Gaps) -> Vec<(String, i64)> {
+        g.gaps.iter().map(|g| (g.line.join(" "), (g.chance * 1000.0).round() as i64)).collect()
+    }
+
+    #[test]
+    fn gaps_are_ranked_by_how_often_they_happen() {
+        let mut s = Core::default();
+        add(&mut s, Side::White, "d2d4 d7d5 c2c4 e7e6 b1c3");
+        let g = s.gaps(Side::White, 20);
+        assert!(g.gaps.is_empty());
+        assert_eq!(g.next, Some(s.line(Side::White, &uci("d2d4")).unwrap().key));
+
+        stats(&mut s, "d2d4", 1000, &[("d7d5", 500), ("g8f6", 400), ("f7f5", 60), ("a7a6", 20)]);
+        assert_eq!(found(&s.gaps(Side::White, 20)), [("d4 Nf6".into(), 400), ("d4 f5".into(), 60)]);
+
+        stats(&mut s, "d2d4 d7d5 c2c4", 1000, &[("e7e6", 600), ("c7c6", 300), ("d5c4", 80)]);
+        // Trop peu de parties : la position compte comme vue, sans trou.
+        stats(&mut s, "d2d4 d7d5 c2c4 e7e6 b1c3", 10, &[("g8f6", 10)]);
+        let g = s.gaps(Side::White, 20);
+        assert_eq!(
+            found(&g),
+            [("d4 Nf6".into(), 400), ("d4 d5 c4 c6".into(), 150), ("d4 f5".into(), 60)]
+        );
+        assert_eq!((g.next, g.explored), (None, 3));
+    }
+
+    #[test]
+    fn a_reply_that_transposes_is_not_a_gap() {
+        let mut s = Core::default();
+        add(&mut s, Side::White, "d2d4 d7d5 c2c4 e7e6 b1c3");
+        add(&mut s, Side::White, "d2d4 e7e6 c2c4");
+        stats(&mut s, "d2d4", 100, &[("d7d5", 50), ("e7e6", 50)]);
+        stats(&mut s, "d2d4 d7d5 c2c4", 100, &[("e7e6", 100)]);
+        // 2... d5 rejoint le gambit dame refusé, déjà préparé.
+        stats(&mut s, "d2d4 e7e6 c2c4", 100, &[("d7d5", 80), ("b7b6", 20)]);
+        stats(&mut s, "d2d4 d7d5 c2c4 e7e6 b1c3", 100, &[("g8f6", 100)]);
+        // 50 % + 40 % par la transposition.
+        assert_eq!(
+            found(&s.gaps(Side::White, 20)),
+            [("d4 d5 c4 e6 Nc3 Nf6".into(), 900), ("d4 e6 c4 b6".into(), 100)]
+        );
+    }
+
+    #[test]
+    fn a_saved_reply_without_your_answer_is_a_gap() {
+        let mut s = Core::default();
+        add(&mut s, Side::White, "e2e4 e7e5");
+        stats(&mut s, "e2e4", 100, &[("e7e5", 40), ("c7c5", 60)]);
+        assert_eq!(found(&s.gaps(Side::White, 10)), [("e4 c5".into(), 600), ("e4 e5".into(), 400)]);
+        // Répertoire vide : il manque le premier coup des Blancs.
+        assert_eq!(found(&Core::default().gaps(Side::White, 10)), [(String::new(), 1000)]);
+    }
+
+    #[test]
+    fn castling_from_lichess_matches_the_repertoire() {
+        let mut s = Core::default();
+        let line = "e2e4 e7e5 g1f3 b8c6 f1c4 g8f6 d2d3 f8c5 c2c3";
+        add(&mut s, Side::White, &format!("{line} e8g8 e1g1"));
+        stats(&mut s, line, 100, &[("e8h8", 100)]);
+        let key = s.line(Side::White, &uci(line)).unwrap().key;
+        assert_eq!(s.replies[&key][0].uci, "e8g8");
     }
 
     #[test]

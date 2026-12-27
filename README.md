@@ -22,6 +22,17 @@ puis suis les étapes.
 - Sur iPhone, ajoute d'abord Tabia à l'écran d'accueil, puis colle la clé dans
   l'application installée : son stockage est séparé de celui de Safari.
 
+## Trous du répertoire
+
+L'onglet **Trous** cherche les réponses adverses fréquentes que tu n'as pas
+préparées, d'après les parties Lichess de ton niveau. Il faut un compte
+Lichess ; la connexion ne demande aucune permission.
+
+Tabia multiplie les fréquences le long de ton répertoire pour estimer la part
+de tes parties qui arrivent à chaque position. Une réponse qui rejoint une
+position déjà préparée n'est pas un trou. Les statistiques sont gardées 90 jours
+sur l'appareil et ne sont pas synchronisées.
+
 ## Fonctionnement
 
 - Une carte est une position où c'est à toi de jouer. Deux ordres de coups qui
@@ -66,12 +77,12 @@ Puis, dans `web/` : `npm ci` et `npm run dev`. Tests du cœur : `cargo test`.
 | `src/core.rs` | état, planification, fusion |
 | `src/lib.rs` | lien WebAssembly |
 | `web/src/sync.ts` | échanges avec GitHub |
+| `web/src/lichess.ts` | connexion et statistiques Lichess |
 | `web/src/` | interface (chessground) |
 
 ## Suite prévue
 
-1. Trous du répertoire : réponses adverses fréquentes non préparées.
-2. Stockfish et parties de maîtres pour choisir un coup.
-3. Import de tes parties pour voir où tu sors du répertoire.
+1. Stockfish et parties de maîtres pour choisir un coup.
+2. Import de tes parties pour voir où tu sors du répertoire.
 
 Licence GPL-3.0-or-later, comme shakmaty et chessground.

@@ -135,3 +135,20 @@ dialog ol { padding-left: 20px; }
 dialog ul { padding-left: 18px; }
 dialog li { margin-bottom: 6px; }
 dialog label:not(.setting) input { display: block; width: 100%; margin-top: 4px; }
+
+nav a { white-space: nowrap; }
+@media (max-width: 400px) { header { gap: 6px; padding-inline: 12px; } nav { gap: 0; } nav a { padding-inline: 8px; } }
+select {
+  font: inherit; color: inherit; background: var(--surface); width: 100%; min-height: 44px;
+  border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-top: 4px; display: block;
+}
+.filters { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px; color: var(--muted); }
+.filters select { color: var(--text); }
+.status { margin-bottom: 12px; }
+.gaps { list-style: none; margin: 0 0 16px; padding: 0; }
+.gaps li { border-top: 1px solid var(--line); }
+.gaps a { display: flex; gap: 16px; align-items: baseline; justify-content: space-between; padding: 10px 0; color: var(--text); text-decoration: none; }
+.gaps a:hover strong { text-decoration: underline; }
+.gaps .line { line-height: 1.5; color: var(--muted); }
+.gaps strong { color: var(--text); font-size: 1.05rem; }
+.often { flex: none; font-variant-numeric: tabular-nums; }

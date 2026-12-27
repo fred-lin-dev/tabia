@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.github.com; base-uri 'none'; form-action 'none'" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.github.com https://lichess.org https://explorer.lichess.org; base-uri 'none'; form-action 'none'" />
     <title>Tabia</title>
     <meta name="theme-color" content="#f3f5f7" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#14191f" media="(prefers-color-scheme: dark)" />
@@ -17,6 +17,7 @@
       <nav>
         <a href="#/" data-nav="home">Réviser</a>
         <a href="#/repertoire/white" data-nav="repertoire">Répertoire</a>
+        <a href="#/trous/white" data-nav="trous">Trous</a>
       </nav>
     </header>
     <main id="app"></main>
