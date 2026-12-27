@@ -13,6 +13,9 @@ export const plural = (n: number, one: string, many = `${one}s`) =>
 
 export const sideName = (s: Side) => (s === 'white' ? 'Blancs' : 'Noirs');
 
+/** Un coup, prêt pour le HTML. Le caractère invisible évite de couper « O-O » au tiret. */
+export const moveText = (s: string) => esc(s).replaceAll('-', '-\u2060');
+
 /** « 1. d4 d5 2. c4 » */
 export const moveNumber = (ply: number) => (ply % 2 === 0 ? `${ply / 2 + 1}.` : '');
 

@@ -3,7 +3,7 @@ import { engineBlock } from './engineview';
 import { nextGap } from './gaps';
 import { login, LoginNeeded } from './lichess';
 import type { View } from './main';
-import { $, Board, esc, moveNumber, plural, report, sideName, squares, toast, toDests } from './ui';
+import { $, Board, esc, moveNumber, moveText, plural, report, sideName, squares, toast, toDests } from './ui';
 
 export function repertoire(app: HTMLElement, side: Side, initial: string): View {
   let alive = true;
@@ -146,11 +146,11 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
 
     const unsaved = l.nodes.filter((n) => !n.saved).length;
     const list = l.nodes
-      .map((n, i) => `${moveNumber(i)} <button class="mv ${n.saved ? '' : 'draft'}" data-ply="${i + 1}">${esc(n.san)}</button>`)
+      .map((n, i) => `${moveNumber(i)} <button class="mv ${n.saved ? '' : 'draft'}" data-ply="${i + 1}">${moveText(n.san)}</button>`)
       .join(' ');
     const choices = l.moves
       .map((m) => `<li>
-          <button class="choice" data-uci="${m.uci}"><strong>${esc(m.san)}</strong>
+          <button class="choice" data-uci="${m.uci}"><strong>${moveText(m.san)}</strong>
             <span class="muted">${m.cards ? plural(m.cards, 'position') + ' ensuite' : 'fin de ligne'}</span></button>
           <button class="quiet" data-del="${m.uci}" aria-label="Supprimer ${esc(m.san)}">Supprimer</button>
         </li>`)

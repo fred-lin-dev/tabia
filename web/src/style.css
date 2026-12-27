@@ -187,3 +187,5 @@ select {
 .next-gap { display: flex; align-items: center; gap: .75rem; height: 2.75rem; margin-bottom: .5rem; }
 .next-gap > button { flex: none; }
 .next-gap span { min-width: 0; line-height: 1.2; }
+
+.engine-lines strong { flex: none; }
