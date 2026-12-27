@@ -6,7 +6,10 @@
 //! - les réponses forment un journal en ajout seul, réuni par identifiant. Les
 //!   cartes FSRS ne sont jamais enregistrées : on les recalcule en le rejouant.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
+    hash::{DefaultHasher, Hash, Hasher},
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Utc};
@@ -88,6 +91,19 @@ impl Graph {
                 }
             }
         }
+        out
+    }
+
+    /// Pour chaque position, tous les coups qui y mènent.
+    fn incoming(&self) -> HashMap<&str, Vec<(&str, &Edge)>> {
+        let mut out: HashMap<&str, Vec<_>> = HashMap::new();
+        for (from, edges) in &self.0 {
+            for e in edges {
+                out.entry(&e.to_key).or_default().push((from.as_str(), e));
+            }
+        }
+        // L'ordre d'une HashMap change à chaque lancement : on le fixe.
+        out.values_mut().for_each(|v| v.sort_by(|a, b| (a.0, &a.1.uci).cmp(&(b.0, &b.1.uci))));
         out
     }
 
@@ -479,6 +495,7 @@ impl Core {
         for &side in sides {
             let graph = self.graph(side);
             let parents = graph.parents();
+            let incoming = graph.incoming();
             for key in graph.line_order() {
                 let answers = graph.moves(&key);
                 if chess::turn_of(&key) != side || answers.is_empty() {
@@ -492,22 +509,15 @@ impl Core {
                     _ => {}
                 }
                 let pos = chess::from_key(&key)?;
-                let (mut line, mut path, mut k) = (Vec::new(), Vec::new(), key.as_str());
-                while let Some((from, e)) = parents.get(k) {
-                    line.push(e.san.clone());
-                    path.push(e.uci.clone());
-                    k = from;
-                }
-                line.reverse();
-                path.reverse();
+                let steps = random_path(&key, &incoming, &parents, clock.now);
                 let log = fsrs.repeat(card.cloned().unwrap_or_else(|| new_card(now)), now);
                 let out = QueueCard {
                     side,
-                    previous_key: parents.get(key.as_str()).map(|p| p.0.to_string()),
-                    last_move: path.last().cloned(),
+                    previous_key: steps.last().map(|s| s.0.to_string()),
+                    last_move: steps.last().map(|s| s.1.uci.clone()),
                     check: pos.is_check(),
-                    line,
-                    path,
+                    line: steps.iter().map(|s| s.1.san.clone()).collect(),
+                    path: steps.iter().map(|s| s.1.uci.clone()).collect(),
                     dests: chess::dests(&pos),
                     answers: answers
                         .iter()
@@ -747,6 +757,39 @@ impl Replay {
     }
 }
 
+/// Un ordre de coups menant à `key`, tiré au sort parmi ceux du répertoire.
+/// On remonte depuis la position ; en cas d'impasse, on prend le plus court.
+fn random_path<'a>(
+    key: &'a str,
+    incoming: &HashMap<&'a str, Vec<(&'a str, &'a Edge)>>,
+    parents: &HashMap<&'a str, (&'a str, &'a Edge)>,
+    now: i64,
+) -> Vec<(&'a str, &'a Edge)> {
+    let start = chess::start_key();
+    let (mut path, mut seen, mut k) = (Vec::new(), HashSet::from([key]), key);
+    while k != start {
+        let options: Vec<_> =
+            incoming.get(k).into_iter().flatten().filter(|(from, _)| !seen.contains(from)).collect();
+        if options.is_empty() {
+            path.clear();
+            k = key;
+            while let Some(step) = parents.get(k) {
+                path.push(*step);
+                k = step.0;
+            }
+            break;
+        }
+        let mut h = DefaultHasher::new();
+        (key, k, now).hash(&mut h);
+        let step = *options[(h.finish() % options.len() as u64) as usize];
+        path.push(step);
+        seen.insert(step.0);
+        k = step.0;
+    }
+    path.reverse();
+    path
+}
+
 /// JSON avec une entrée de liste par ligne, pour des différences lisibles dans git.
 fn one_per_line(v: &serde_json::Value) -> Result<String> {
     let obj = v.as_object().context("objet attendu")?;
@@ -872,6 +915,30 @@ mod tests {
         assert_eq!(edges(&s, Side::White).len(), 5);
         assert_eq!(delete(&mut s, "", "d2d4", T0 + 2), 5);
         assert_eq!(delete(&mut s, "", "d2d4", T0 + 3), 0);
+    }
+
+    #[test]
+    fn review_varies_the_move_order() {
+        let mut s = Core::default();
+        add(&mut s, Side::White, "d2d4 g8f6 c2c4 e7e6 g1f3 d7d5 b1c3");
+        add(&mut s, Side::White, "d2d4 d7d5 c2c4 e7e6 g1f3 g8f6 b1c3");
+        // Un aller-retour de cavalier crée une boucle : le tirage doit en sortir.
+        add(&mut s, Side::White, "d2d4 g8f6 g1f3 f6g8 f3g1 g8f6 c2c4");
+        let target = s.line(Side::White, &uci("d2d4 g8f6 c2c4 e7e6 g1f3 d7d5")).unwrap().key;
+        let mut seen = HashSet::new();
+        for i in 0..200 {
+            for c in queue(&s, T0 + i) {
+                let v = s.line(Side::White, &c.path).unwrap();
+                assert_eq!(v.key, c.key, "le chemin mène bien à la carte");
+                assert!(v.nodes.iter().all(|n| n.saved));
+                assert_eq!(c.last_move, c.path.last().cloned());
+                if c.key == target {
+                    seen.insert(c.path);
+                }
+            }
+        }
+        assert!(seen.contains(&uci("d2d4 g8f6 c2c4 e7e6 g1f3 d7d5")));
+        assert!(seen.contains(&uci("d2d4 d7d5 c2c4 e7e6 g1f3 g8f6")));
     }
 
     #[test]

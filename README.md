@@ -25,7 +25,8 @@ puis suis les étapes.
 ## Fonctionnement
 
 - Une carte est une position où c'est à toi de jouer. Deux ordres de coups qui
-  mènent à la même position partagent la même carte.
+  mènent à la même position partagent la même carte, et la révision tire au sort
+  celui qui est joué.
 - Une erreur est notée « À revoir », et la position revient dans la séance.
 - La journée commence à 4 h, comme dans Anki.
 - Supprimer un coup supprime aussi la suite, sauf ce qu'une autre ligne atteint.

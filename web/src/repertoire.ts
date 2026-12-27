@@ -108,13 +108,14 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
       .join('');
     const title = mine ? 'Ton coup' : 'Réponses adverses prévues';
     const empty = mine ? 'Joue ton coup sur l’échiquier.' : 'Joue une réponse adverse à préparer.';
+    // Les choix d'abord : ils gardent la même place quand la ligne s'allonge.
     content.innerHTML = `
-      <p class="line">${list || 'Position de départ'}</p>
-      ${unsaved ? `<button class="primary save">Enregistrer la ligne (${plural(unsaved, 'nouveau coup', 'nouveaux coups')})</button>` : ''}
       <h2>${title}</h2>
       ${choices ? `<ul class="choices">${choices}</ul>` : `<p class="muted">${empty}</p>`}
       ${mine && l.moves.length > 1 ? '<p class="muted">Plusieurs coups enregistrés : chacun sera accepté en révision.</p>' : ''}
       ${l.due ? `<p class="muted">Prochaine révision : ${new Date(l.due).toLocaleDateString('fr', { day: 'numeric', month: 'long', year: 'numeric' })}.</p>` : ''}
+      <p class="line">${list || 'Position de départ'}</p>
+      ${unsaved ? `<button class="primary save">Enregistrer la ligne (${plural(unsaved, 'nouveau coup', 'nouveaux coups')})</button>` : ''}
       ${unsaved ? '' : `<label class="note-edit">Note sur cette position<textarea rows="3">${esc(l.note)}</textarea></label>`}`;
 
     content.querySelectorAll<HTMLElement>('[data-ply]').forEach((b) => (b.onclick = () => go(moves.slice(0, Number(b.dataset.ply)))));
