@@ -137,7 +137,7 @@ export const api = {
     change<number>({ do: 'delete_move', side, key, uci, id: newId() }),
   setNote: (side: Side, key: string, text: string) => change<null>({ do: 'set_note', side, key, text }),
   queue: async (side?: Side) => call<{ cards: Card[] }>({ do: 'queue', side: side ?? null }),
-  answer: (c: Card, rating: number, played: string) =>
+  answer: (c: Pick<Card, 'side' | 'key' | 'version'>, rating: number, played: string) =>
     change<boolean>({ do: 'answer', id: newId(), side: c.side, key: c.key, rating, played, version: c.version }),
   import: (side: Side, pgn: string, max_moves: number) =>
     change<ImportReport>({ do: 'import', side, pgn, max_moves }),

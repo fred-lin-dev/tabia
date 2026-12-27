@@ -7,7 +7,7 @@ import { gaps } from './gaps';
 import { home } from './home';
 import { finishLogin } from './lichess';
 import { repertoire } from './repertoire';
-import { review } from './review';
+import { countMissed, review } from './review';
 import { onStatus, soon, sync } from './sync';
 import { $, toast } from './ui';
 
@@ -49,6 +49,8 @@ async function main() {
     $('#app').replaceChildren(p);
     return;
   }
+  // Faute laissée par une fermeture en pleine révision.
+  await countMissed().catch((e) => console.warn('Faute non comptée', e));
   navigator.storage?.persist?.().catch(() => {});
   addEventListener('hashchange', route);
   addEventListener('keydown', (e) => {

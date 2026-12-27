@@ -7,6 +7,21 @@ type Phase = 'ask' | 'right' | 'wrong';
 
 const days = (n: number) => (n < 31 ? `${n} j` : n < 365 ? `${Math.round(n / 30)} mois` : `${(n / 365).toFixed(1).replace('.', ',').replace(',0', '')} an${n >= 730 ? 's' : ''}`);
 
+/**
+ * Faute en attente. Elle est gardée dès le mauvais coup, pour survivre à une
+ * fermeture de l'application, mais reste annulable tant qu'elle n'est pas comptée.
+ */
+const PENDING = 'tabia.missed';
+type Missed = Pick<Card, 'side' | 'key' | 'version'> & { played: string };
+
+/** Compte la faute en attente, s'il y en a une. Le cœur refuse les doublons. */
+export async function countMissed() {
+  const m = JSON.parse(localStorage.getItem(PENDING) ?? 'null') as Missed | null;
+  if (!m) return;
+  await api.answer(m, 1, m.played);
+  localStorage.removeItem(PENDING);
+}
+
 export function review(app: HTMLElement, side?: Side): View {
   let alive = true;
   let queue: Card[] = [];
@@ -76,7 +91,7 @@ export function review(app: HTMLElement, side?: Side): View {
         failed.add(card);
         missed.push(card);
         done++;
-        submit(1);
+        countMissed().catch(report);
       }
       queue.splice(Math.min(4, queue.length), 0, card);
       board.set({ fen: ok.key, drawable: { autoShapes: [] }, movable: { color: undefined } });
@@ -97,6 +112,10 @@ export function review(app: HTMLElement, side?: Side): View {
 
   function reveal() {
     phase = 'wrong';
+    if (!failed.has(card)) {
+      const { side, key, version } = card;
+      localStorage.setItem(PENDING, JSON.stringify({ side, key, version, played } satisfies Missed));
+    }
     showSolution();
     render();
   }
@@ -142,7 +161,7 @@ export function review(app: HTMLElement, side?: Side): View {
       body = `<h2>À toi de jouer</h2>
         <div class="row"><button data-do="reveal">Je ne sais pas</button></div>`;
     } else if (phase === 'wrong') {
-      body = `<h2 class="bad">${played ? 'Ce n’est pas ton coup' : 'Voici ton coup'}</h2>
+      body = `<h2 class="bad">${played ? 'Raté' : 'Voici ton coup'}</h2>
         <p>Joue <strong>${names}</strong> pour continuer.</p>${note}
         ${played && slipAllowed ? '<div class="row"><button data-do="slip">Erreur de manipulation, je rejoue</button></div>' : ''}
         <p>${open}</p>`;
@@ -162,7 +181,11 @@ export function review(app: HTMLElement, side?: Side): View {
       <p class="line">${line || 'Position de départ'}</p>`;
     panel.querySelectorAll<HTMLElement>('[data-rate]').forEach((b) => (b.onclick = () => grade(Number(b.dataset.rate))));
     const act = panel.querySelector<HTMLElement>('[data-do]');
-    if (act) act.onclick = () => (act.dataset.do === 'slip' ? ask(false) : reveal());
+    if (act) act.onclick = () => {
+      if (act.dataset.do !== 'slip') return reveal();
+      localStorage.removeItem(PENDING);
+      ask(false);
+    };
   }
 
   function finish() {
@@ -179,7 +202,10 @@ export function review(app: HTMLElement, side?: Side): View {
   }
 
   return {
-    leave: () => (alive = false),
+    leave: () => {
+      alive = false;
+      countMissed().catch(report);
+    },
     key: (e) => {
       const onButton = (e.target as HTMLElement).closest('button, a');
       if (phase === 'right' && card) {
