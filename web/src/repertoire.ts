@@ -106,10 +106,42 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
   function step(where: string) {
     if (where === 'start' && moves.length) go([]);
     if (where === 'back' && moves.length) go(moves.slice(0, -1));
-    if (where === 'next') {
-      if (ahead.length > moves.length) go(ahead.slice(0, moves.length + 1));
-      else if (line?.moves.length) go([...moves, line.moves[0].uci]);
+    if (where === 'next' && line) {
+      const choices = line.moves;
+      if (picking()) return go([...moves, choices[pick].uci]);
+      // Coup déjà parcouru : on y revient, ou on le présélectionne s'il y a un choix.
+      const again = ahead[moves.length];
+      const i = choices.findIndex((m) => m.uci === again);
+      if (choices.length > 1 && (i >= 0 || !again)) {
+        pickAt = place();
+        choose(Math.max(i, 0));
+      } else if (again) go([...moves, again]);
+      else if (choices.length) go([...moves, choices[0].uci]);
     }
+  }
+
+  // Choix du prochain coup au clavier, quand plusieurs sont enregistrés.
+  let pick = 0;
+  let pickAt = '';
+  const picking = () => pickAt === place() && line !== null && pick < line.moves.length;
+
+  function choose(i: number) {
+    pick = i;
+    showPick();
+    content.querySelector('.choices [aria-current]')?.scrollIntoView({ block: 'nearest' });
+  }
+
+  function stopPicking() {
+    pickAt = '';
+    showPick();
+  }
+
+  function showPick() {
+    content.querySelectorAll('.choice').forEach((b, i) => {
+      if (picking() && i === pick) b.setAttribute('aria-current', 'true');
+      else b.removeAttribute('aria-current');
+    });
+    if (line) drawArrows(line);
   }
 
   async function load() {
@@ -141,7 +173,7 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
       movable: { color: l.turn, dests: toDests(l.dests) },
     });
     engine.show(l);
-    drawArrows(l);
+    if (!picking()) pickAt = '';
     app.querySelectorAll<HTMLElement>('[data-side]').forEach((a) => a.setAttribute('aria-current', String(a.dataset.side === side)));
 
     const unsaved = l.nodes.filter((n) => !n.saved).length;
@@ -177,6 +209,7 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
     content.querySelectorAll<HTMLElement>('[data-ply]').forEach((b) => (b.onclick = () => go(moves.slice(0, Number(b.dataset.ply)))));
     content.querySelectorAll<HTMLElement>('[data-uci]').forEach((b) => (b.onclick = () => go([...moves, b.dataset.uci!])));
     content.querySelectorAll<HTMLElement>('[data-del]').forEach((b) => (b.onclick = () => remove(l, b.dataset.del!)));
+    showPick();
     const save = content.querySelector<HTMLElement>('.save');
     if (save) save.onclick = saveLine;
     const note = content.querySelector('textarea');
@@ -189,7 +222,9 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
   /** Tes coups enregistrés, plus le meilleur de Stockfish en jaune. */
   function drawArrows(l: Line) {
     const arrow = (uci: string, brush: string) => ({ orig: squares(uci)[0], dest: squares(uci)[1], brush });
-    const saved = l.moves.map((m) => arrow(m.uci, l.turn === side ? 'green' : 'blue'));
+    // Pendant un choix au clavier, seulement le coup sélectionné.
+    const shown = picking() ? [l.moves[pick]] : l.moves;
+    const saved = shown.map((m) => arrow(m.uci, l.turn === side ? 'green' : 'blue'));
     const extra = best && !l.moves.some((m) => m.uci === best) ? [arrow(best, 'yellow')] : [];
     board.set({ drawable: { autoShapes: [...extra, ...saved] } });
   }
@@ -283,6 +318,19 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
       return true;
     },
     key: (e) => {
+      if (picking()) {
+        const n = line!.moves.length;
+        const act = {
+          ArrowDown: () => choose((pick + 1) % n),
+          ArrowUp: () => choose((pick + n - 1) % n),
+          Enter: () => step('next'),
+          Escape: stopPicking,
+        }[e.key];
+        if (act) {
+          e.preventDefault();
+          return act();
+        }
+      }
       const where = { ArrowLeft: 'back', ArrowRight: 'next', Home: 'start' }[e.key];
       if (where) {
         e.preventDefault();

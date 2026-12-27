@@ -195,3 +195,6 @@ select {
   background: var(--accent); color: var(--bg); font-size: .8125rem; line-height: 1.35rem; vertical-align: .0625rem;
 }
 .joined a { color: var(--accent); }
+
+/* Coup choisi au clavier. */
+.choice[aria-current] { background: var(--surface); box-shadow: inset .1875rem 0 0 var(--accent); padding-left: .625rem; }

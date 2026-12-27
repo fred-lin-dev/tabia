@@ -34,6 +34,12 @@ de tes parties qui arrivent à chaque position. Une réponse qui rejoint une
 position déjà préparée n'est pas un trou. Les statistiques sont gardées 90 jours
 sur l'appareil et ne sont pas synchronisées.
 
+## Clavier
+
+Dans le répertoire, ← et → parcourent la ligne. Quand plusieurs coups sont
+enregistrés, → ouvre le choix : ↑ et ↓ pour changer, → ou Entrée pour jouer,
+Échap pour annuler.
+
 ## Trou suivant
 
 Dans le répertoire, **Trou suivant** mène au trou le plus fréquent de la branche
