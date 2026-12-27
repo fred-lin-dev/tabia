@@ -7,7 +7,7 @@ import { gaps } from './gaps';
 import { home } from './home';
 import { finishLogin } from './lichess';
 import { repertoire } from './repertoire';
-import { countMissed, review } from './review';
+import { countMissed, training } from './training';
 import { onStatus, soon, sync } from './sync';
 import { $, toast } from './ui';
 
@@ -29,7 +29,8 @@ function route() {
   const app = $('#app');
   const side = parts[1] === 'white' || parts[1] === 'black' ? (parts[1] as Side) : undefined;
   if (parts[0] === 'repertoire') view = repertoire(app, side ?? 'white', parts[2] ?? '');
-  else if (parts[0] === 'revision') view = review(app, side);
+  else if (parts[0] === 'revision') view = training(app, { side });
+  else if (parts[0] === 'boucle') view = training(app, { side: side ?? 'white', loop: (parts[2] ?? '').split(',').filter(Boolean) });
   else if (parts[0] === 'trous') view = gaps(app, side ?? 'white');
   else view = home(app);
   document.querySelectorAll<HTMLElement>('[data-nav]').forEach((a) => {
@@ -82,7 +83,7 @@ let updateReady = false;
 
 /** Recharge si rien n'est en cours : ni révision, ni fenêtre ouverte, ni saisie. */
 function applyUpdate() {
-  if (!updateReady || location.hash.startsWith('#/revision')) return;
+  if (!updateReady || /^#\/(revision|boucle)/.test(location.hash)) return;
   if (document.querySelector('dialog[open]') || document.activeElement?.matches('input, textarea, select')) return;
   updateReady = false;
   location.reload(); // l'adresse contient la ligne affichée : elle est conservée

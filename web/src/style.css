@@ -118,8 +118,12 @@ cg-board square.last-move { background-color: rgb(222 184 60 / .45); }
 .note { white-space: pre-line; padding: .625rem .75rem; background: var(--surface); border-radius: .5rem; }
 .note-edit { display: block; margin-bottom: 1rem; color: var(--muted); }
 .note-edit textarea { color: var(--text); }
-.grades button { flex: 1; flex-direction: column; gap: 0; }
-.grades small { font-weight: 400; }
+
+.modes { margin-bottom: 1rem; }
+.modes button { flex: 1 1 8rem; justify-content: flex-start; flex-direction: column; align-items: flex-start; gap: 0; text-align: left; }
+.modes small { color: var(--muted); }
+.modes button[aria-pressed=true] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.feedback { min-height: 1.5rem; }
 
 dialog { width: min(32.5rem, 100vw - 1.5rem); border: 1px solid var(--line); border-radius: .75rem; background: var(--bg); color: var(--text); padding: 1.25rem; }
 dialog::backdrop { background: rgb(10 15 20 / .55); }
@@ -198,3 +202,5 @@ select {
 
 /* Coup choisi au clavier. */
 .choice[aria-current] { background: var(--surface); box-shadow: inset .1875rem 0 0 var(--accent); padding-left: .625rem; }
+
+@media (max-width: 400px) { th, td { padding-inline: .125rem; } td .button { padding-inline: .5rem; } }

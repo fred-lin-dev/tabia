@@ -58,11 +58,14 @@ légère de [Stockfish.js](https://github.com/nmrugg/stockfish.js), reprise dans
 - Une carte est une position où c'est à toi de jouer. Deux ordres de coups qui
   mènent à la même position partagent la même carte, et la révision tire au sort
   celui qui est joué.
-- Une erreur est notée « À revoir », et la position revient dans la séance.
+- **Par lignes**, tu joues tes coups à la suite et l'adversaire répond. **Par
+  positions**, chaque position est posée seule. Le planning est le même.
+- Une position nouvelle ou ratée doit être réussie deux fois dans la séance.
+  La première réponse fixe la prochaine date ; une faute la ramène à demain.
+- Un coup déjà réussi deux fois dans la séance se joue tout seul.
+- **En boucle** répète tout ce qui suit une position, sans toucher au planning.
 - La journée commence à 4 h, comme dans Anki.
 - Supprimer un coup supprime aussi la suite, sauf ce qu'une autre ligne atteint.
-- Clavier : `Entrée` ou `Espace` pour Bien, `1` `2` `3` pour Difficile, Bien,
-  Facile, et les flèches dans le répertoire.
 
 ## Données
 

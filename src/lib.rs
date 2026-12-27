@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
 use chess::Side;
-use core::{Answered, Clock, Core, PositionStats};
+use core::{Answered, Clock, Core, Mode, PositionStats};
 
 #[derive(Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
@@ -22,7 +22,8 @@ enum Request {
     CountDelete { side: Side, key: String, uci: String },
     DeleteMove { side: Side, key: String, uci: String, id: String },
     SetNote { side: Side, key: String, text: String },
-    Queue { side: Option<Side> },
+    Review { side: Option<Side>, mode: Mode },
+    Drill { side: Side, moves: Vec<String>, mode: Mode },
     Answer(Answered),
     Import { side: Side, pgn: String, max_moves: usize },
     Export { side: Side },
@@ -73,8 +74,9 @@ impl Tabia {
                 c.set_note(side, &key, &text, now)?;
                 json(())
             }
-            Request::Queue { side } => {
-                json(c.queue(&side.map_or(Side::BOTH.to_vec(), |s| vec![s]), clock)?)
+            Request::Drill { side, moves, mode } => json(c.drill(side, &moves, mode)?),
+            Request::Review { side, mode } => {
+                json(c.review(&side.map_or(Side::BOTH.to_vec(), |s| vec![s]), mode, clock)?)
             }
             Request::Answer(a) => json(c.answer(a, now)?),
             Request::Import { side, pgn, max_moves } => {

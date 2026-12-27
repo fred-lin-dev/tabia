@@ -65,9 +65,8 @@ impl Graph {
     }
 
     /// Positions dans l'ordre des lignes, pour apprendre une variante d'un bloc.
-    fn line_order(&self) -> Vec<String> {
-        let start = chess::start_key();
-        let (mut seen, mut out, mut todo) = (HashSet::new(), Vec::new(), vec![start]);
+    fn line_order(&self, from: &str) -> Vec<String> {
+        let (mut seen, mut out, mut todo) = (HashSet::new(), Vec::new(), vec![from.to_string()]);
         while let Some(k) = todo.pop() {
             if seen.insert(k.clone()) {
                 todo.extend(self.moves(&k).iter().rev().map(|e| e.to_key.clone()));
@@ -79,9 +78,12 @@ impl Graph {
 
     /// Pour chaque position, le coup qui y mène par le chemin le plus court.
     fn parents(&self) -> HashMap<&str, (&str, &Edge)> {
-        let start = chess::start_key();
+        self.parents_from(&chess::start_key())
+    }
+
+    fn parents_from(&self, start: &str) -> HashMap<&str, (&str, &Edge)> {
         let mut out = HashMap::new();
-        let Some((start, _)) = self.0.get_key_value(&start) else { return out };
+        let Some((start, _)) = self.0.get_key_value(start) else { return out };
         let mut todo = VecDeque::from([start.as_str()]);
         while let Some(k) = todo.pop_front() {
             for e in self.moves(k) {
@@ -105,6 +107,41 @@ impl Graph {
         // L'ordre d'une HashMap change à chaque lancement : on le fixe.
         out.values_mut().for_each(|v| v.sort_by(|a, b| (a.0, &a.1.uci).cmp(&(b.0, &b.1.uci))));
         out
+    }
+
+    /// Suite d'une ligne depuis `k`, en passant par le plus possible de
+    /// positions de `left`, qui en sont retirées. S'arrête après la dernière.
+    fn extend<'a>(
+        &'a self,
+        mut k: &'a str,
+        side: Side,
+        seen: &mut HashSet<&'a str>,
+        left: &mut HashSet<String>,
+    ) -> Vec<(&'a str, &'a Edge)> {
+        let mut out = Vec::new();
+        loop {
+            let target = chess::turn_of(k) == side && left.remove(k);
+            let below = |e: &Edge| self.reachable(&e.to_key).intersection(left).count();
+            let best = self
+                .moves(k)
+                .iter()
+                .filter(|e| !seen.contains(e.to_key.as_str()))
+                .rev() // à égalité, `max_by_key` garde le dernier : on veut le premier
+                .map(|e| (below(e), e))
+                .max_by_key(|(n, _)| *n);
+            match best {
+                Some((n, e)) if n > 0 => {
+                    out.push((k, e));
+                    seen.insert(&e.to_key);
+                    k = &e.to_key;
+                }
+                _ => {
+                    // La ligne finit sur ton coup.
+                    out.extend(self.moves(k).first().filter(|_| target).map(|e| (k, e)));
+                    return out;
+                }
+            }
+        }
     }
 
     fn edge_ids(&self, side: Side) -> impl Iterator<Item = (Side, String, String)> {
@@ -155,28 +192,58 @@ pub struct Answer {
     pub key: String,
 }
 
+/// Façon de s'entraîner.
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// Les coups s'enchaînent depuis le début, comme dans une partie.
+    Lines,
+    /// Une position à la fois.
+    Positions,
+}
+
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    New,
+    Due,
+    /// Déjà apprise et pas encore à revoir.
+    Known,
+    /// Pas encore apprise, et hors de la limite du jour.
+    Locked,
+}
+
 #[derive(Serialize)]
-pub struct QueueCard {
-    pub side: Side,
-    pub key: String,
-    pub previous_key: Option<String>,
-    pub last_move: Option<String>,
+pub struct TrainCard {
+    pub kind: Kind,
     pub check: bool,
-    pub line: Vec<String>,
-    /// Même ligne en UCI, pour l'ouvrir dans le répertoire.
-    pub path: Vec<String>,
     pub dests: BTreeMap<String, Vec<String>>,
     pub answers: Vec<Answer>,
-    /// Jours avant la prochaine révision pour À revoir, Difficile, Bien, Facile.
-    pub intervals: [i64; 4],
-    pub is_new: bool,
     pub version: i64,
     pub note: String,
 }
 
+#[derive(Serialize, Clone)]
+pub struct TrainStep {
+    pub key: String,
+    pub uci: String,
+    pub san: String,
+    pub to_key: String,
+}
+
 #[derive(Serialize)]
-pub struct Queue {
-    pub cards: Vec<QueueCard>,
+pub struct TrainLine {
+    pub side: Side,
+    /// Rien n'est demandé avant ce demi-coup.
+    pub from: usize,
+    pub steps: Vec<TrainStep>,
+}
+
+#[derive(Serialize)]
+pub struct Training {
+    pub lines: Vec<TrainLine>,
+    /// Par position. Une clé dit qui a le trait, donc de quel répertoire il s'agit.
+    pub cards: HashMap<String, TrainCard>,
 }
 
 #[derive(Serialize)]
@@ -551,75 +618,150 @@ impl Core {
         self.new_per_day.1.saturating_sub(done)
     }
 
-    pub fn queue(&self, sides: &[Side], clock: Clock) -> Result<Queue> {
-        let fsrs = scheduler();
-        let now = date(clock.now)?;
+    /// Séance du jour : à revoir d'abord, puis les nouvelles dans la limite.
+    pub fn review(&self, sides: &[Side], mode: Mode, clock: Clock) -> Result<Training> {
         let mut new_left = self.new_left(clock);
         let (mut due, mut fresh) = (Vec::new(), Vec::new());
         for &side in sides {
             let graph = self.graph(side);
-            let parents = graph.parents();
-            let incoming = graph.incoming();
-            for key in graph.line_order() {
-                let answers = graph.moves(&key);
-                if chess::turn_of(&key) != side || answers.is_empty() {
+            for key in graph.line_order(&chess::start_key()) {
+                if chess::turn_of(&key) != side || graph.moves(&key).is_empty() {
                     continue;
                 }
-                let card = self.card(side, &key);
-                match card {
-                    Some(c) if c.due.timestamp_millis() >= clock.day_end => continue,
-                    None if new_left == 0 => continue,
-                    None => new_left -= 1,
+                match self.card(side, &key) {
+                    Some(c) if c.due.timestamp_millis() < clock.day_end => due.push((c.due, side, key)),
+                    None if new_left > 0 => {
+                        new_left -= 1;
+                        fresh.push((side, key));
+                    }
                     _ => {}
-                }
-                let pos = chess::from_key(&key)?;
-                let steps = random_path(&key, &incoming, &parents, clock.now);
-                let log = fsrs.repeat(card.cloned().unwrap_or_else(|| new_card(now)), now);
-                let out = QueueCard {
-                    side,
-                    previous_key: steps.last().map(|s| s.0.to_string()),
-                    last_move: steps.last().map(|s| s.1.uci.clone()),
-                    check: pos.is_check(),
-                    line: steps.iter().map(|s| s.1.san.clone()).collect(),
-                    path: steps.iter().map(|s| s.1.uci.clone()).collect(),
-                    dests: chess::dests(&pos),
-                    answers: answers
-                        .iter()
-                        .map(|e| Answer {
-                            uci: e.uci.clone(),
-                            san: e.san.clone(),
-                            key: e.to_key.clone(),
-                        })
-                        .collect(),
-                    intervals: [Rating::Again, Rating::Hard, Rating::Good, Rating::Easy]
-                        .map(|r| log[&r].card.scheduled_days),
-                    is_new: card.is_none(),
-                    version: card.map_or(0, version),
-                    note: self.note(side, &key),
-                    key,
-                };
-                match card {
-                    Some(c) => due.push((c.due, out)),
-                    None => fresh.push(out),
                 }
             }
         }
-        due.sort_by_key(|(d, _)| *d);
-        Ok(Queue { cards: due.into_iter().map(|(_, c)| c).chain(fresh).collect() })
+        due.sort_by_key(|(d, ..)| *d);
+        let targets: Vec<_> = due.into_iter().map(|(_, s, k)| (s, k)).chain(fresh).collect();
+        let mut out = Training { lines: Vec::new(), cards: HashMap::new() };
+        // On garde l'ordre des échéances, même si les deux couleurs se mélangent.
+        let graphs: HashMap<Side, Graph> = sides.iter().map(|&s| (s, self.graph(s))).collect();
+        let mut left: HashMap<Side, HashSet<String>> = HashMap::new();
+        for (side, key) in &targets {
+            left.entry(*side).or_default().insert(key.clone());
+        }
+        let all = left.clone();
+        for (side, key) in &targets {
+            let (graph, left) = (&graphs[side], left.entry(*side).or_default());
+            if !left.contains(key) {
+                continue;
+            }
+            let path = random_path(key, &graph.incoming(), &graph.parents(), clock.now);
+            self.push_line(&mut out, graph, *side, mode, Vec::new(), path, key, left, |k| all[side].contains(k))?;
+        }
+        Ok(out)
     }
 
-    /// Enregistre une réponse. Renvoie faux si la carte a changé depuis que la
-    /// séance l'a chargée (révisée ailleurs, ou coup supprimé).
-    pub fn answer(&mut self, a: Answered, now: i64) -> Result<bool> {
+    /// Entraînement libre sur tout ce qui suit une position, sans planification.
+    pub fn drill(&self, side: Side, moves: &[String], mode: Mode) -> Result<Training> {
+        let graph = self.graph(side);
+        let (pos, played) = replay_line(moves)?;
+        let here = chess::key(&pos);
+        let prefix: Vec<TrainStep> = played
+            .into_iter()
+            .map(|p| TrainStep { key: p.from_key, uci: p.uci, san: p.san, to_key: p.to_key })
+            .collect();
+        let targets: Vec<String> = graph
+            .line_order(&here)
+            .into_iter()
+            .filter(|k| chess::turn_of(k) == side && !graph.moves(k).is_empty())
+            .collect();
+        let mut left: HashSet<String> = targets.iter().cloned().collect();
+        let parents = graph.parents_from(&here);
+        let mut out = Training { lines: Vec::new(), cards: HashMap::new() };
+        for key in &targets {
+            if left.contains(key) {
+                let (path, prefix) = (trace(key, &parents), prefix.clone());
+                self.push_line(&mut out, &graph, side, mode, prefix, path, key, &mut left, |_| true)?;
+            }
+        }
+        Ok(out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_line<'a>(
+        &self,
+        out: &mut Training,
+        graph: &'a Graph,
+        side: Side,
+        mode: Mode,
+        mut steps: Vec<TrainStep>,
+        mut path: Vec<(&'a str, &'a Edge)>,
+        key: &'a str,
+        left: &mut HashSet<String>,
+        planned: impl Fn(&str) -> bool,
+    ) -> Result<()> {
+        let mut from = steps.len();
+        match mode {
+            Mode::Lines => {
+                let mut seen: HashSet<&str> = path.iter().map(|(k, _)| *k).chain([key]).collect();
+                for (k, _) in &path {
+                    left.remove(*k);
+                }
+                path.extend(graph.extend(key, side, &mut seen, left));
+            }
+            Mode::Positions => {
+                left.remove(key);
+                from += path.len();
+                path.extend(graph.moves(key).first().map(|e| (key, e)));
+            }
+        }
+        for (k, e) in path {
+            if steps.len() >= from && chess::turn_of(k) == side && !out.cards.contains_key(k) {
+                let card = self.card(side, k);
+                let kind = match (card.is_some(), planned(k)) {
+                    (true, true) => Kind::Due,
+                    (true, false) => Kind::Known,
+                    (false, true) => Kind::New,
+                    (false, false) => Kind::Locked,
+                };
+                let pos = chess::from_key(k)?;
+                let answers = graph.moves(k).iter().map(|e| Answer {
+                    uci: e.uci.clone(),
+                    san: e.san.clone(),
+                    key: e.to_key.clone(),
+                });
+                out.cards.insert(k.to_string(), TrainCard {
+                    kind,
+                    check: pos.is_check(),
+                    dests: chess::dests(&pos),
+                    answers: answers.collect(),
+                    version: card.map_or(0, version),
+                    note: self.note(side, k),
+                });
+            }
+            steps.push(TrainStep {
+                key: k.to_string(),
+                uci: e.uci.clone(),
+                san: e.san.clone(),
+                to_key: e.to_key.clone(),
+            });
+        }
+        out.lines.push(TrainLine { side, from, steps });
+        Ok(())
+    }
+
+    /// Enregistre une réponse. Renvoie la nouvelle version de la carte, ou rien
+    /// si elle a changé depuis que la séance l'a chargée (révisée ailleurs, ou
+    /// coup supprimé).
+    pub fn answer(&mut self, a: Answered, now: i64) -> Result<Option<i64>> {
         ensure!((1..=4).contains(&a.rating), "note inconnue : {}", a.rating);
         let gone = chess::turn_of(&a.key) != a.side || self.graph(a.side).moves(&a.key).is_empty();
         if gone || self.card(a.side, &a.key).map_or(0, version) != a.version {
-            return Ok(false);
+            return Ok(None);
         }
         let at = self.tick(now);
         let r = Review { side: a.side, key: a.key, at, rating: a.rating, played: a.played };
+        let id = (r.side, r.key.clone());
         self.log(a.id, r);
-        Ok(true)
+        Ok(self.replay.cards.get(&id).map(version))
     }
 
     fn log(&mut self, id: String, r: Review) {
@@ -1006,13 +1148,20 @@ fn most_likely(from: &HashMap<String, f64>, keep: impl Fn(&str) -> bool) -> Opti
 
 /// Le chemin le plus court vers `key`, en (coup, notation).
 fn shortest_path<'a>(
-    mut key: &'a str,
+    key: &'a str,
     parents: &HashMap<&'a str, (&'a str, &'a Edge)>,
 ) -> Vec<(String, String)> {
+    trace(key, parents).into_iter().map(|(_, e)| (e.uci.clone(), e.san.clone())).collect()
+}
+
+fn trace<'a>(
+    mut key: &'a str,
+    parents: &HashMap<&'a str, (&'a str, &'a Edge)>,
+) -> Vec<(&'a str, &'a Edge)> {
     let mut steps = Vec::new();
-    while let Some((from, e)) = parents.get(key) {
-        steps.push((e.uci.clone(), e.san.clone()));
-        key = from;
+    while let Some(step) = parents.get(key) {
+        steps.push(*step);
+        key = step.0;
     }
     steps.reverse();
     steps
@@ -1032,13 +1181,7 @@ fn random_path<'a>(
         let options: Vec<_> =
             incoming.get(k).into_iter().flatten().filter(|(from, _)| !seen.contains(from)).collect();
         if options.is_empty() {
-            path.clear();
-            k = key;
-            while let Some(step) = parents.get(k) {
-                path.push(*step);
-                k = step.0;
-            }
-            break;
+            return trace(key, parents);
         }
         let mut h = DefaultHasher::new();
         (key, k, now).hash(&mut h);
@@ -1121,8 +1264,42 @@ mod tests {
         s.add_line(side, &uci(line), T0).unwrap()
     }
 
+    struct QueueCard {
+        side: Side,
+        key: String,
+        path: Vec<String>,
+        answers: Vec<String>,
+        is_new: bool,
+        version: i64,
+    }
+
+    /// Les positions du jour, une à une.
     fn queue(s: &Core, now: i64) -> Vec<QueueCard> {
-        s.queue(&Side::BOTH, clock(now)).unwrap().cards
+        let t = s.review(&Side::BOTH, Mode::Positions, clock(now)).unwrap();
+        t.lines
+            .into_iter()
+            .map(|l| {
+                let c = &t.cards[&l.steps[l.from].key];
+                QueueCard {
+                    side: l.side,
+                    key: l.steps[l.from].key.clone(),
+                    path: l.steps[..l.from].iter().map(|s| s.uci.clone()).collect(),
+                    answers: c.answers.iter().map(|a| a.san.clone()).collect(),
+                    is_new: c.kind == Kind::New,
+                    version: c.version,
+                }
+            })
+            .collect()
+    }
+
+    /// Les lignes d'un entraînement, avec [ ] autour de ce qui est demandé.
+    fn lines(t: &Training) -> Vec<String> {
+        let step = |l: &TrainLine, i: usize| {
+            let s = &l.steps[i];
+            let asked = i >= l.from && t.cards.get(&s.key).is_some_and(|c| c.kind != Kind::Locked);
+            if asked { format!("[{}]", s.san) } else { s.san.clone() }
+        };
+        t.lines.iter().map(|l| (0..l.steps.len()).map(|i| step(l, i)).collect::<Vec<_>>().join(" ")).collect()
     }
 
     fn answer(s: &mut Core, id: &str, c: &QueueCard, rating: u8, now: i64) -> bool {
@@ -1131,10 +1308,10 @@ mod tests {
             side: c.side,
             key: c.key.clone(),
             rating,
-            played: c.answers[0].uci.clone(),
+            played: String::new(),
             version: c.version,
         };
-        s.answer(a, now).unwrap()
+        s.answer(a, now).unwrap().is_some()
     }
 
     fn delete(s: &mut Core, line: &str, m: &str, now: i64) -> usize {
@@ -1192,7 +1369,6 @@ mod tests {
                 let v = s.line(Side::White, &c.path).unwrap();
                 assert_eq!(v.key, c.key, "le chemin mène bien à la carte");
                 assert!(v.nodes.iter().all(|n| n.saved));
-                assert_eq!(c.last_move, c.path.last().cloned());
                 if c.key == target {
                     seen.insert(c.path);
                 }
@@ -1207,10 +1383,10 @@ mod tests {
         let mut s = Core::default();
         add(&mut s, Side::Black, "e2e4 c7c6 d2d4 d7d5 b1c3");
         let q = queue(&s, T0);
-        let sans: Vec<_> = q.iter().map(|c| c.answers[0].san.as_str()).collect();
+        let sans: Vec<_> = q.iter().map(|c| c.answers[0].as_str()).collect();
         assert_eq!(sans, ["c6", "d5"]);
-        assert_eq!(q[1].line, ["e4", "c6", "d4"]);
-        assert_eq!(q[1].last_move.as_deref(), Some("d2d4"));
+        assert_eq!(q[1].path, ["e2e4", "c7c6", "d2d4"]);
+        assert_eq!(q[1].path.last().map(String::as_str), Some("d2d4"));
     }
 
     #[test]
@@ -1218,15 +1394,18 @@ mod tests {
         let mut s = Core::default();
         add(&mut s, Side::White, "e2e4");
         let c = queue(&s, T0).remove(0);
-        assert!(c.is_new && c.intervals[0] >= 1);
-        assert!(c.intervals.is_sorted(), "{:?}", c.intervals);
+        assert!(c.is_new);
         assert!(answer(&mut s, "a", &c, 3, T0));
         assert!(!answer(&mut s, "b", &c, 1, T0), "carte périmée");
         assert!(queue(&s, T0).is_empty());
 
-        let c2 = queue(&s, T0 + DAY * c.intervals[2]).remove(0);
-        assert!(!c2.is_new && c2.intervals[2] > c.intervals[2]);
-        assert_eq!(s.stats(clock(T0)).reviewed_today, 1);
+        let days = |s: &Core| s.card(Side::White, &c.key).unwrap().scheduled_days;
+        let first = days(&s);
+        let later = T0 + DAY * first;
+        let c2 = queue(&s, later).remove(0);
+        assert!(!c2.is_new);
+        assert!(answer(&mut s, "c", &c2, 3, later) && days(&s) > first);
+        assert_eq!(s.stats(clock(later)).reviewed_today, 1);
     }
 
     #[test]
@@ -1283,6 +1462,64 @@ mod tests {
         assert_eq!(edges(&s, Side::White), edges(&t, Side::White), "{text}");
         assert_eq!(t.export(Side::White).matches('{').count(), 2);
         assert_eq!(t.import(Side::White, &text, 200, T0).unwrap().added, 0);
+    }
+
+    #[test]
+    fn training_follows_lines_and_covers_each_position_once() {
+        let mut s = Core::default();
+        add(&mut s, Side::White, "d2d4 d7d5 c2c4 e7e6 b1c3");
+        add(&mut s, Side::White, "d2d4 d7d5 c2c4 c7c6 g1f3");
+        add(&mut s, Side::White, "d2d4 g8f6 c2c4");
+        let review = |s: &Core, mode, now| s.review(&[Side::White], mode, clock(now)).unwrap();
+        assert_eq!(lines(&review(&s, Mode::Lines, T0)), [
+            "[d4] d5 [c4] e6 [Nc3]",
+            "[d4] d5 [c4] c6 [Nf3]",
+            "[d4] Nf6 [c4]",
+        ]);
+        assert_eq!(review(&s, Mode::Positions, T0).lines.len(), 5);
+
+        // Limite du jour : le reste n'est pas demandé, même sur le chemin.
+        s.set_new_per_day(2, T0);
+        let t = review(&s, Mode::Lines, T0);
+        assert_eq!(lines(&t), ["[d4] d5 [c4]"]);
+        assert!(t.cards.values().all(|c| c.kind == Kind::New));
+
+        // Une position sue reste sur le chemin de celles à voir.
+        let q = queue(&s, T0);
+        answer(&mut s, "a", &q[0], 3, T0);
+        let t = review(&s, Mode::Lines, T0);
+        assert_eq!(lines(&t), ["[d4] d5 [c4]"]);
+        assert_eq!(t.cards[&q[0].key].kind, Kind::Known);
+        assert_eq!(t.cards[&q[1].key].kind, Kind::New);
+        answer(&mut s, "b", &q[1], 1, T0);
+        assert!(review(&s, Mode::Lines, T0).lines.is_empty());
+        let t = review(&s, Mode::Lines, T0 + DAY);
+        assert_eq!(t.cards[&q[1].key].kind, Kind::Due);
+    }
+
+    #[test]
+    fn drill_covers_everything_below_a_position() {
+        let mut s = Core::default();
+        add(&mut s, Side::White, "d2d4 d7d5 c2c4 e7e6 b1c3");
+        add(&mut s, Side::White, "d2d4 d7d5 c2c4 c7c6 g1f3");
+        add(&mut s, Side::White, "d2d4 g8f6 c2c4");
+        let drill = |line: &str, mode| s.drill(Side::White, &uci(line), mode).unwrap();
+        assert_eq!(lines(&drill("d2d4 d7d5", Mode::Lines)), [
+            "d4 d5 [c4] e6 [Nc3]",
+            "d4 d5 [c4] c6 [Nf3]",
+        ]);
+        assert_eq!(lines(&drill("d2d4 d7d5", Mode::Positions)), [
+            "d4 d5 [c4]",
+            "d4 d5 c4 e6 [Nc3]",
+            "d4 d5 c4 c6 [Nf3]",
+        ]);
+        assert_eq!(drill("", Mode::Lines).lines.len(), 3);
+        assert!(drill("e2e4", Mode::Lines).lines.is_empty());
+        // Boucle de coups : la recherche s'arrête et n'oublie rien.
+        let mut t = Core::default();
+        add(&mut t, Side::White, "g1f3 g8f6 f3g1 f6g8 e2e4 e7e5 g1f3");
+        let d = t.drill(Side::White, &[], Mode::Lines).unwrap();
+        assert_eq!(d.cards.len(), 3);
     }
 
     #[test]

@@ -17,20 +17,36 @@ export interface Line {
   transposes: [string, string][] | null;
 }
 
-export interface Card {
-  side: Side;
-  key: string;
-  previous_key: string | null;
-  last_move: string | null;
+/** Par lignes, ou une position à la fois. */
+export type Mode = 'lines' | 'positions';
+
+export interface TrainCard {
+  kind: 'new' | 'due' | 'known' | 'locked';
   check: boolean;
-  line: string[];
-  path: string[];
   dests: Record<string, string[]>;
   answers: { uci: string; san: string; key: string }[];
-  intervals: [number, number, number, number];
-  is_new: boolean;
   version: number;
   note: string;
+}
+
+export interface TrainLine {
+  side: Side;
+  /** Rien n'est demandé avant ce demi-coup. */
+  from: number;
+  steps: { key: string; uci: string; san: string; to_key: string }[];
+}
+
+export interface Training {
+  lines: TrainLine[];
+  cards: Record<string, TrainCard>;
+}
+
+/** Une réponse à noter. */
+export interface Answered {
+  side: Side;
+  key: string;
+  version: number;
+  played: string;
 }
 
 export interface Stats {
@@ -136,9 +152,10 @@ export const api = {
   deleteMove: (side: Side, key: string, uci: string) =>
     change<number>({ do: 'delete_move', side, key, uci, id: newId() }),
   setNote: (side: Side, key: string, text: string) => change<null>({ do: 'set_note', side, key, text }),
-  queue: async (side?: Side) => call<{ cards: Card[] }>({ do: 'queue', side: side ?? null }),
-  answer: (c: Pick<Card, 'side' | 'key' | 'version'>, rating: number, played: string) =>
-    change<boolean>({ do: 'answer', id: newId(), side: c.side, key: c.key, rating, played, version: c.version }),
+  review: async (side: Side | undefined, mode: Mode) => call<Training>({ do: 'review', side: side ?? null, mode }),
+  drill: async (side: Side, moves: string[], mode: Mode) => call<Training>({ do: 'drill', side, moves, mode }),
+  /** Renvoie la nouvelle version de la carte, ou null si elle a changé entre-temps. */
+  answer: (a: Answered, rating: number) => change<number | null>({ do: 'answer', id: newId(), rating, ...a }),
   import: (side: Side, pgn: string, max_moves: number) =>
     change<ImportReport>({ do: 'import', side, pgn, max_moves }),
   addPositionStats: (stats: PositionStats[], reset: boolean) => call<null>({ do: 'add_position_stats', stats, reset }),

@@ -1,0 +1,284 @@
+// Séance d'entraînement : révision planifiée, ou boucle libre sur une ouverture.
+import { api, type Answered, type Mode, type Side, type TrainCard, type TrainLine } from './api';
+import type { View } from './main';
+import { soon } from './sync';
+import { $, Board, esc, moveNumber, moveText, plural, report, squares, toDests } from './ui';
+
+const MODE = 'tabia.mode';
+export const mode = (): Mode => (localStorage.getItem(MODE) === 'positions' ? 'positions' : 'lines');
+export const setMode = (m: Mode) => localStorage.setItem(MODE, m);
+
+/** Réussites demandées pour une position nouvelle ou ratée. */
+const ENOUGH = 2;
+/** Combien de lignes passent avant qu'une ligne à refaire revienne. */
+const COMEBACK = 2;
+
+/**
+ * Faute en attente. Elle est gardée dès le mauvais coup, pour survivre à une
+ * fermeture de l'application, mais reste annulable tant qu'elle n'est pas comptée.
+ */
+const PENDING = 'tabia.missed';
+
+/** Compte la faute en attente, s'il y en a une. Le cœur refuse les doublons. */
+export async function countMissed() {
+  const m = JSON.parse(localStorage.getItem(PENDING) ?? 'null') as Answered | null;
+  if (!m) return;
+  await api.answer(m, 1);
+  localStorage.removeItem(PENDING);
+}
+
+type Phase = 'wait' | 'ask' | 'wrong';
+
+/** Sans `loop`, révision du jour. Avec, boucle sur ce qui suit ces coups. */
+export function training(app: HTMLElement, { side, loop }: { side?: Side; loop?: string[] }): View {
+  let alive = true;
+  let cards: Record<string, TrainCard> = {};
+  let all: TrainLine[] = [];
+  let queue: TrainLine[] = [];
+  let line: TrainLine;
+  let ply = 0;
+  let phase: Phase = 'wait';
+  let played = '';
+  let feedback = '';
+  let round = 1;
+  let right = 0; // réussies au premier essai
+  let tried = 0;
+
+  const wins = new Map<string, number>();
+  const seen = new Set<string>(); // déjà demandées
+  const failed = new Set<string>();
+  const counted = new Set<string>(); // faute déjà notée : une seule par séance
+  const missed = new Map<string, { line: TrainLine; ply: number }>();
+
+  app.className = 'play';
+  app.innerHTML = `
+    <div class="board-area"><div class="board"></div></div>
+    <section class="panel" aria-live="polite"><p class="muted">Chargement…</p></section>`;
+  const board = new Board($('.board', app));
+  const panel = $('.panel', app);
+  board.onMove = (uci) => answer(uci);
+
+  (async () => {
+    try {
+      const t = loop ? await api.drill(side!, loop, mode()) : await api.review(side, mode());
+      if (!alive) return;
+      cards = t.cards;
+      all = t.lines;
+      queue = loop ? shuffle(all) : [...all];
+      next();
+    } catch (e) {
+      if (alive) panel.innerHTML = `<h2>Entraînement impossible</h2><p>${esc(String((e as Error).message))}</p><a class="button" href="#/">Retour</a>`;
+    }
+  })();
+
+  function shuffle<T>(list: T[]) {
+    const out = [...list];
+    for (let i = out.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [out[i], out[j]] = [out[j], out[i]];
+    }
+    return out;
+  }
+
+  /** Continue plus tard, sauf si la vue a été quittée. */
+  const later = (ms: number, f: () => void) => setTimeout(() => alive && f(), ms);
+
+  const won = (key: string) => wins.get(key) ?? 0;
+
+  function goal(key: string) {
+    if (failed.has(key)) return ENOUGH;
+    if (loop) return 1;
+    return { new: ENOUGH, due: 1, known: 0, locked: 0 }[cards[key].kind];
+  }
+
+  /** Mes positions d'une ligne, à partir d'un demi-coup. */
+  const mine = (l: TrainLine, from = l.from) =>
+    l.steps.slice(from).map((s) => s.key).filter((k) => cards[k] && turn(k) === l.side);
+  const turn = (key: string): Side => (key.split(' ')[1] === 'w' ? 'white' : 'black');
+
+  const unfinished = (l: TrainLine, from?: number) => mine(l, from).some((k) => won(k) < goal(k));
+  const left = () => new Set([line, ...queue].flatMap((l) => mine(l)).filter((k) => won(k) < goal(k))).size;
+
+  /** À jouer par moi, plutôt que tout seul. */
+  const asked = (l: TrainLine, i: number) => {
+    const key = l.steps[i].key;
+    return i >= l.from && turn(key) === l.side && cards[key].kind !== 'locked' && won(key) < ENOUGH;
+  };
+
+  function next() {
+    const l = queue.shift();
+    if (!l) {
+      if (!loop || !all.length) return finish();
+      // Nouveau tour : on oublie les réussites, pas les réglages.
+      round++;
+      wins.clear();
+      failed.clear();
+      queue = shuffle(all);
+      return next();
+    }
+    if (!unfinished(l)) return next();
+    line = l;
+    feedback = '';
+    // Le début déjà su passe d'un coup : on arrive juste avant le premier coup demandé.
+    ply = l.steps.findIndex((_, i) => asked(l, i));
+    if (ply < 1) return ask();
+    const before = l.steps[ply - 1];
+    board.set({ animation: { enabled: false } });
+    place(before.key, ply > 1 ? l.steps[ply - 2].uci : undefined);
+    board.set({ animation: { enabled: true } });
+    later(300, ask);
+  }
+
+  function place(key: string, last?: string, check = false) {
+    board.set({
+      fen: key,
+      orientation: line.side,
+      turnColor: turn(key),
+      check,
+      lastMove: last ? squares(last) : undefined,
+      movable: { color: undefined },
+      drawable: { autoShapes: [] },
+    });
+  }
+
+  function ask() {
+    const key = line.steps[ply].key;
+    phase = 'ask';
+    played = '';
+    place(key, line.steps[ply - 1]?.uci, cards[key].check);
+    board.set({ movable: { color: line.side, dests: toDests(cards[key].dests) } });
+    render();
+  }
+
+  /** Avance d'un demi-coup, puis attend ma réponse ou joue le suivant. */
+  function forward() {
+    phase = 'wait';
+    const s = line.steps[ply++];
+    place(s.to_key, s.uci);
+    if (ply >= line.steps.length || !unfinished(line, ply)) {
+      if (unfinished(line)) queue.splice(Math.min(COMEBACK, queue.length), 0, line);
+      return later(700, next);
+    }
+    later(400, asked(line, ply) ? ask : forward);
+  }
+
+  function answer(uci: string) {
+    const { key, uci: planned, san } = line.steps[ply];
+    const card = cards[key];
+    const ok = card.answers.find((a) => a.uci === uci);
+    if (phase === 'wrong') {
+      if (!ok) return showSolution();
+      commit(key);
+      feedback = '';
+    } else if (phase === 'ask') {
+      played = uci;
+      if (!ok) return reveal();
+      if (!seen.has(key)) {
+        tried++;
+        right++;
+        // La première réponse fixe la prochaine date. Un coup déjà su n'est pas renoté.
+        if (!loop && (card.kind === 'new' || card.kind === 'due')) {
+          api.answer({ side: line.side, key, version: card.version, played }, 3).then((v) => v !== null && (card.version = v), report);
+        }
+      }
+      seen.add(key);
+      wins.set(key, won(key) + 1);
+      feedback = `<p class="good">${moveText(ok.san)}, juste.${uci === planned ? '' : ` Ici, la ligne continue avec ${moveText(san)}.`}</p>
+        ${card.note ? `<p class="note">${esc(card.note)}</p>` : ''}`;
+    } else return;
+    phase = 'wait';
+    render();
+    if (uci === planned) return forward();
+    // Un autre coup de mon répertoire : on le montre, puis on reprend la ligne.
+    place(ok.key, uci);
+    later(1200, forward);
+  }
+
+  function reveal() {
+    const { key } = line.steps[ply];
+    phase = 'wrong';
+    if (!loop && !counted.has(key)) {
+      const miss: Answered = { side: line.side, key, version: cards[key].version, played };
+      localStorage.setItem(PENDING, JSON.stringify(miss));
+    }
+    showSolution();
+    render();
+  }
+
+  /** La faute n'est plus annulable : la position est à refaire dans la séance. */
+  function commit(key: string) {
+    if (!seen.has(key)) tried++;
+    seen.add(key);
+    if (!missed.has(key)) missed.set(key, { line, ply });
+    failed.add(key);
+    counted.add(key);
+    wins.set(key, 0);
+    countMissed().catch(report);
+  }
+
+  function showSolution() {
+    const { key } = line.steps[ply];
+    const arrow = (uci: string, brush: string) => ({ orig: squares(uci)[0], dest: squares(uci)[1], brush });
+    place(key, line.steps[ply - 1]?.uci, cards[key].check);
+    board.set({
+      movable: { color: line.side, dests: toDests(cards[key].dests) },
+      drawable: { autoShapes: [...(played ? [arrow(played, 'red')] : []), ...cards[key].answers.map((a) => arrow(a.uci, 'green'))] },
+    });
+  }
+
+  const text = (l: TrainLine, end: number) =>
+    l.steps.slice(0, end).map((s, i) => `${moveNumber(i)} ${moveText(s.san)}`).join(' ') || 'Position de départ';
+  const link = (l: TrainLine, end: number) => `#/repertoire/${l.side}/${l.steps.slice(0, end).map((s) => s.uci).join(',')}`;
+
+  function render() {
+    const { key } = line.steps[ply];
+    const card = cards[key];
+    const tag = failed.has(key) ? 'À refaire' : loop ? `En boucle, tour ${round}`
+      : { new: 'Nouvelle', due: 'À revoir', known: 'Déjà sue', locked: '' }[card.kind];
+    const body = phase === 'wrong'
+      ? `<h2 class="bad">${played ? 'Raté' : 'Voici ton coup'}</h2>
+        <p>Joue <strong>${card.answers.map((a) => moveText(a.san)).join(' ou ')}</strong> pour continuer.</p>
+        ${card.note ? `<p class="note">${esc(card.note)}</p>` : ''}
+        ${played ? '<div class="row"><button data-do="slip">Erreur de manipulation, je rejoue</button></div>' : ''}
+        <p><a href="${link(line, ply)}">Ouvrir dans le répertoire</a></p>`
+      : `${phase === 'ask' ? '<h2>À toi de jouer</h2>' : `<h2 class="good">${feedback ? 'Juste' : 'On continue'}</h2>`}
+        <div class="row"><button data-do="reveal" ${phase === 'ask' ? '' : 'disabled'}>Je ne sais pas</button></div>
+        <div class="feedback">${feedback}</div>`;
+    panel.innerHTML = `
+      <p class="muted">${tag}, encore ${plural(left(), 'position')}</p>
+      ${body}
+      <p class="line">${text(line, ply)}</p>
+      ${loop ? '<p><a href="#/">Arrêter</a></p>' : ''}`;
+    const act = panel.querySelector<HTMLElement>('[data-do]');
+    if (act) act.onclick = () => {
+      if (act.dataset.do === 'slip') {
+        localStorage.removeItem(PENDING);
+        ask();
+      } else if (phase === 'ask') reveal();
+    };
+  }
+
+  function finish() {
+    soon(0);
+    app.className = 'home';
+    const again = `<a class="button" href="#/boucle/${side ?? line?.side ?? 'white'}">S’entraîner en boucle</a>`;
+    const back = '<a class="button primary" href="#/">Retour à l’accueil</a>';
+    app.innerHTML = loop
+      ? `<h1>Rien à répéter ici</h1><p>Aucun de tes coups n’est enregistré après cette position.</p>${back}`
+      : !tried
+        ? `<h1>Rien à réviser</h1><p>Aucune position n’est prévue aujourd’hui.</p><div class="row">${back}${again}</div>`
+        : `<h1>Séance terminée</h1>
+          <p>${plural(right, 'position juste', 'positions justes')} du premier coup sur ${tried}.</p>
+          ${missed.size ? `<h2>À retravailler</h2><ul class="missed">${[...missed].map(([key, m]) => `
+            <li><a href="${link(m.line, m.ply)}">${text(m.line, m.ply)}</a>
+            <strong>${cards[key].answers.map((a) => moveText(a.san)).join(' ou ')}</strong></li>`).join('')}</ul>` : ''}
+          <div class="row">${back}${again}</div>`;
+  }
+
+  return {
+    leave: () => {
+      alive = false;
+      if (!loop) countMissed().catch(report);
+    },
+  };
+}

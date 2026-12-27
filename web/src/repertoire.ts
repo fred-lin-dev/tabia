@@ -30,7 +30,7 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
       <div class="next-gap"><button></button><span class="muted" role="status"></span></div>
       <div class="engine"></div>
       <div class="content"></div>
-      <div class="row files"><button data-do="import">Importer un PGN</button><button data-do="export">Exporter</button></div>
+      <div class="row files"><button data-do="loop">S’entraîner d’ici</button><button data-do="import">Importer un PGN</button><button data-do="export">Exporter</button></div>
     </section>
     <dialog></dialog>`;
   const board = new Board($('.board', app));
@@ -42,6 +42,7 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
     if (line) drawArrows(line);
   });
   app.querySelectorAll<HTMLElement>('[data-go]').forEach((b) => (b.onclick = () => step(b.dataset.go!)));
+  $('[data-do=loop]', app).onclick = () => (location.hash = `#/boucle/${side}/${moves.join(',')}`);
   $('[data-do=import]', app).onclick = openImport;
   $('[data-do=export]', app).onclick = async () => {
     try {
