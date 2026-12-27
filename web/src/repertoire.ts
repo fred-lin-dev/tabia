@@ -157,13 +157,20 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
       .join('');
     const title = mine ? 'Ton coup' : 'Réponses adverses prévues';
     const empty = mine ? 'Joue ton coup sur l’échiquier.' : 'Joue une réponse adverse à préparer.';
+    // L'étiquette tient sur la ligne du titre : les boutons ne bougent pas.
+    const known = l.transposes;
+    const badge = known ? '<span class="badge">Transposition</span>' : '';
+    const joined = known
+      ? `<p class="joined">Tu as déjà cette position par <a href="#/repertoire/${side}/${known.map((m) => m[0]).join(',')}">${known.map((m, i) => `${i % 2 ? '' : `${moveNumber(i)} `}${moveText(m[1])}`).join(' ')}</a>. Enregistre pour relier les deux ordres de coups.</p>`
+      : '';
     // Les choix d'abord : ils gardent la même place quand la ligne s'allonge.
     content.innerHTML = `
-      <h2>${title}</h2>
+      <h2>${title}${badge}</h2>
       ${choices ? `<ul class="choices">${choices}</ul>` : `<p class="muted">${empty}</p>`}
       ${mine && l.moves.length > 1 ? '<p class="muted">Plusieurs coups enregistrés : chacun sera accepté en révision.</p>' : ''}
       ${l.due ? `<p class="muted">Prochaine révision : ${new Date(l.due).toLocaleDateString('fr', { day: 'numeric', month: 'long', year: 'numeric' })}.</p>` : ''}
       <p class="line">${list || 'Position de départ'}</p>
+      ${joined}
       ${unsaved ? `<button class="primary save">Enregistrer la ligne (${plural(unsaved, 'nouveau coup', 'nouveaux coups')})</button>` : ''}
       ${unsaved ? '' : `<label class="note-edit">Note sur cette position<textarea rows="3">${esc(l.note)}</textarea></label>`}`;
 

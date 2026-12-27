@@ -189,3 +189,9 @@ select {
 .next-gap span { min-width: 0; line-height: 1.2; }
 
 .engine-lines strong { flex: none; }
+
+.badge {
+  display: inline-block; margin-left: .625rem; padding: 0 .5rem; border-radius: 1rem;
+  background: var(--accent); color: var(--bg); font-size: .8125rem; line-height: 1.35rem; vertical-align: .0625rem;
+}
+.joined a { color: var(--accent); }

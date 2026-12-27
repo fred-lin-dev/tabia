@@ -143,6 +143,9 @@ pub struct LineView {
     pub note: String,
     /// Date en millisecondes, comme toutes celles échangées avec l'interface.
     pub due: Option<i64>,
+    /// Le dernier coup est nouveau mais rejoint une position enregistrée :
+    /// la ligne déjà connue qui y mène, en (coup, notation).
+    pub transposes: Option<Vec<(String, String)>>,
 }
 
 #[derive(Serialize)]
@@ -382,7 +385,7 @@ impl Core {
     pub fn line(&self, side: Side, moves: &[String]) -> Result<LineView> {
         let graph = self.graph(side);
         let (pos, played) = replay_line(moves)?;
-        let nodes = played
+        let nodes: Vec<Node> = played
             .into_iter()
             .map(|p| Node {
                 saved: graph.moves(&p.from_key).iter().any(|e| e.uci == p.uci),
@@ -405,6 +408,11 @@ impl Core {
                     .count(),
             })
             .collect();
+        let parents = graph.parents();
+        let transposes = nodes
+            .last()
+            .filter(|n| !n.saved && parents.contains_key(key.as_str()))
+            .map(|_| shortest_path(&key, &parents));
         let due = self
             .card(side, &key)
             .filter(|_| !moves.is_empty())
@@ -417,6 +425,7 @@ impl Core {
             moves,
             note: self.note(side, &key),
             due,
+            transposes,
             key,
         })
     }
@@ -1274,6 +1283,26 @@ mod tests {
         assert_eq!(edges(&s, Side::White), edges(&t, Side::White), "{text}");
         assert_eq!(t.export(Side::White).matches('{').count(), 2);
         assert_eq!(t.import(Side::White, &text, 200, T0).unwrap().added, 0);
+    }
+
+    #[test]
+    fn a_new_move_order_reports_the_known_one() {
+        let mut s = Core::default();
+        add(&mut s, Side::White, "d2d4 d7d5 c2c4 e7e6 b1c3");
+        let known = |s: &Core, line: &str| {
+            let t = s.line(Side::White, &uci(line)).unwrap().transposes;
+            t.map(|t| t.into_iter().map(|(_, san)| san).collect::<Vec<_>>().join(" "))
+        };
+        assert_eq!(known(&s, "c2c4 e7e6 d2d4 d7d5"), Some("d4 d5 c4 e6".into()));
+        // Ni avant la rencontre, ni après, ni sur une ligne connue.
+        assert_eq!(known(&s, "c2c4 e7e6 d2d4"), None);
+        assert_eq!(known(&s, "c2c4 e7e6 d2d4 d7d5 b1c3"), None);
+        assert_eq!(known(&s, "d2d4 d7d5 c2c4 e7e6"), None);
+        assert_eq!(known(&s, "d2d4 d7d5 c2c4 c7c6"), None);
+        // L'autre couleur est un répertoire à part.
+        assert!(s.line(Side::Black, &uci("c2c4 e7e6 d2d4 d7d5")).unwrap().transposes.is_none());
+        add(&mut s, Side::White, "c2c4 e7e6 d2d4 d7d5");
+        assert_eq!(known(&s, "c2c4 e7e6 d2d4 d7d5"), None);
     }
 
     fn stats(s: &mut Core, line: &str, total: u64, moves: &[(&str, u64)]) {

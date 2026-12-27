@@ -13,6 +13,8 @@ export interface Line {
   moves: { uci: string; san: string; cards: number }[];
   note: string;
   due: number | null;
+  /** Ligne connue qui mène à la même position, en [coup, notation]. */
+  transposes: [string, string][] | null;
 }
 
 export interface Card {
