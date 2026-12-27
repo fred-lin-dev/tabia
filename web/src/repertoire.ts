@@ -1,0 +1,211 @@
+import { api, type Line, type Side } from './api';
+import type { View } from './main';
+import { $, Board, esc, moveNumber, plural, report, san, sideName, squares, toast, toDests } from './ui';
+
+export function repertoire(app: HTMLElement, side: Side, initial: string): View {
+  let alive = true;
+  let moves = split(initial);
+  let ahead: string[] = moves; // ligne la plus longue parcourue, pour « suivant »
+  let line: Line | null = null;
+  let request = 0;
+
+  app.className = 'play';
+  app.innerHTML = `
+    <div class="board-area">
+      <div class="board"></div>
+      <div class="row nav">
+        <button data-go="start" aria-label="Début de la ligne">⏮</button>
+        <button data-go="back" aria-label="Coup précédent">◀</button>
+        <button data-go="next" aria-label="Coup suivant">▶</button>
+      </div>
+    </div>
+    <section class="panel">
+      <div class="row sides">
+        <a class="button" data-side="white" href="#/repertoire/white"><i class="disc white"></i>Blancs</a>
+        <a class="button" data-side="black" href="#/repertoire/black"><i class="disc black"></i>Noirs</a>
+      </div>
+      <div class="content"></div>
+      <div class="row files"><button data-do="import">Importer un PGN</button><a class="button" data-do="export">Exporter</a></div>
+    </section>
+    <dialog></dialog>`;
+  const board = new Board($('.board', app));
+  const content = $('.content', app);
+  board.onMove = (uci) => go([...moves, uci]);
+  app.querySelectorAll<HTMLElement>('[data-go]').forEach((b) => (b.onclick = () => step(b.dataset.go!)));
+  $('[data-do=import]', app).onclick = openImport;
+
+  function split(s: string) {
+    return s.split(',').filter(Boolean);
+  }
+
+  function go(m: string[]) {
+    const hash = `#/repertoire/${side}/${m.join(',')}`;
+    if (location.hash === hash) load();
+    else location.hash = hash;
+  }
+
+  function step(where: string) {
+    if (where === 'start' && moves.length) go([]);
+    if (where === 'back' && moves.length) go(moves.slice(0, -1));
+    if (where === 'next') {
+      if (ahead.length > moves.length) go(ahead.slice(0, moves.length + 1));
+      else if (line?.moves.length) go([...moves, line.moves[0].uci]);
+    }
+  }
+
+  async function load() {
+    const mine = ++request;
+    try {
+      const l = await api.line(side, moves);
+      if (!alive || mine !== request) return;
+      line = l;
+      render(l);
+    } catch (e) {
+      if (!alive || mine !== request) return;
+      report(e);
+      if (line) moves = line.nodes.map((n) => n.uci), render(line);
+      else content.innerHTML = `<p>${esc((e as Error).message)}</p>`;
+    }
+  }
+
+  function render(l: Line) {
+    const mine = l.turn === side;
+    const last = l.nodes.at(-1);
+    board.set({
+      fen: l.key,
+      orientation: side,
+      turnColor: l.turn,
+      check: l.check,
+      lastMove: last ? squares(last.uci) : undefined,
+      movable: { color: l.turn, dests: toDests(l.dests) },
+      drawable: {
+        autoShapes: l.moves.map((m) => ({ orig: squares(m.uci)[0], dest: squares(m.uci)[1], brush: mine ? 'green' : 'blue' })),
+      },
+    });
+    app.querySelectorAll<HTMLElement>('[data-side]').forEach((a) => a.setAttribute('aria-current', String(a.dataset.side === side)));
+    $<HTMLAnchorElement>('[data-do=export]', app).href = `/api/export/${side}`;
+
+    const unsaved = l.nodes.filter((n) => !n.saved).length;
+    const list = l.nodes
+      .map((n, i) => `${moveNumber(i)} <button class="mv ${n.saved ? '' : 'draft'}" data-ply="${i + 1}">${esc(san(n.san))}</button>`)
+      .join(' ');
+    const choices = l.moves
+      .map((m) => `<li>
+          <button class="choice" data-uci="${m.uci}"><strong>${esc(san(m.san))}</strong>
+            <span class="muted">${m.cards ? plural(m.cards, 'position') + ' ensuite' : 'fin de ligne'}</span></button>
+          <button class="quiet" data-del="${m.uci}" aria-label="Supprimer ${esc(san(m.san))}">Supprimer</button>
+        </li>`)
+      .join('');
+    const title = mine ? 'Ton coup' : 'Réponses adverses prévues';
+    const empty = mine ? 'Joue ton coup sur l’échiquier.' : 'Joue une réponse adverse à préparer.';
+    content.innerHTML = `
+      <p class="line">${list || 'Position de départ'}</p>
+      ${unsaved ? `<button class="primary save">Enregistrer la ligne (${plural(unsaved, 'nouveau coup', 'nouveaux coups')})</button>` : ''}
+      <h2>${title}</h2>
+      ${choices ? `<ul class="choices">${choices}</ul>` : `<p class="muted">${empty}</p>`}
+      ${mine && l.moves.length > 1 ? '<p class="muted">Plusieurs coups enregistrés : chacun sera accepté en révision.</p>' : ''}
+      ${l.due ? `<p class="muted">Prochaine révision : ${new Date(l.due).toLocaleDateString('fr', { day: 'numeric', month: 'long', year: 'numeric' })}.</p>` : ''}
+      ${unsaved ? '' : `<label class="note-edit">Note sur cette position<textarea rows="3">${esc(l.note)}</textarea></label>`}`;
+
+    content.querySelectorAll<HTMLElement>('[data-ply]').forEach((b) => (b.onclick = () => go(moves.slice(0, Number(b.dataset.ply)))));
+    content.querySelectorAll<HTMLElement>('[data-uci]').forEach((b) => (b.onclick = () => go([...moves, b.dataset.uci!])));
+    content.querySelectorAll<HTMLElement>('[data-del]').forEach((b) => (b.onclick = () => remove(l, b.dataset.del!)));
+    const save = content.querySelector<HTMLElement>('.save');
+    if (save) save.onclick = saveLine;
+    const note = content.querySelector('textarea');
+    if (note) {
+      const forSide = side;
+      note.onchange = () => api.setNote(forSide, l.key, note.value).then(() => toast('Note enregistrée.'), report);
+    }
+  }
+
+  async function saveLine() {
+    try {
+      const { added } = await api.addLine(side, moves);
+      toast(`${plural(added, 'coup ajouté', 'coups ajoutés')}.`);
+      load();
+    } catch (e) {
+      report(e);
+    }
+  }
+
+  async function remove(l: Line, uci: string) {
+    try {
+      const { removed } = await api.deleteMove(side, l.key, uci, true);
+      const name = san(l.moves.find((m) => m.uci === uci)!.san);
+      const rest = removed > 1 ? ` et ${plural(removed - 1, 'coup qui suit', 'coups qui suivent')}` : '';
+      if (!confirm(`Supprimer ${name}${rest} ?`)) return;
+      await api.deleteMove(side, l.key, uci, false);
+      ahead = moves;
+      load();
+    } catch (e) {
+      report(e);
+    }
+  }
+
+  function openImport() {
+    const d = $<HTMLDialogElement>('dialog', app);
+    d.innerHTML = `
+      <form method="dialog">
+        <h2>Importer dans le répertoire des ${sideName(side)}</h2>
+        <label>Fichier PGN<input type="file" name="file"></label>
+        <label>ou colle le texte<textarea name="pgn" rows="6" spellcheck="false" placeholder="1. d4 d5 2. c4 e6 (2... c6) 3. Nc3"></textarea></label>
+        <label class="setting">S’arrêter après le coup n°<input type="number" name="max" min="1" max="200" value="20" inputmode="numeric"></label>
+        <p class="result" role="status"></p>
+        <div class="row"><button class="primary" value="go">Importer</button><button value="close" formnovalidate>Fermer</button></div>
+      </form>`;
+    const form = $<HTMLFormElement>('form', d);
+    const pgn = form.elements.namedItem('pgn') as HTMLTextAreaElement;
+    const file = form.elements.namedItem('file') as HTMLInputElement;
+    const max = form.elements.namedItem('max') as HTMLInputElement;
+    const result = $('.result', d);
+    form.onsubmit = async (e) => {
+      const button = (e as SubmitEvent).submitter as HTMLButtonElement;
+      if (button?.value === 'close') return;
+      e.preventDefault();
+      const text = file.files?.[0] ? await file.files[0].text() : pgn.value;
+      if (!text.trim()) return void (result.textContent = 'Choisis un fichier ou colle un PGN.');
+      button.disabled = true;
+      result.textContent = 'Import en cours…';
+      try {
+        const r = await api.import(side, text, max.valueAsNumber);
+        const out = [`${plural(r.added, 'coup ajouté', 'coups ajoutés')} depuis ${plural(r.games, 'partie')}, ${r.known} déjà connu${r.known > 1 ? 's' : ''}.`];
+        if (r.truncated) out.push(`${plural(r.truncated, 'ligne coupée', 'lignes coupées')} après le coup ${max.value}.`);
+        if (r.errors) out.push(`${plural(r.errors, 'ligne arrêtée', 'lignes arrêtées')} sur un coup illisible.`);
+        if (r.skipped_games) out.push(`${plural(r.skipped_games, 'partie ignorée', 'parties ignorées')} : départ d’une autre position.`);
+        if (r.ambiguous) out.push(`${plural(r.ambiguous, 'position')} avec plusieurs coups à toi : chacun sera accepté en révision.`);
+        result.textContent = out.join(' ');
+        load();
+      } catch (err) {
+        result.textContent = (err as Error).message;
+      } finally {
+        button.disabled = false;
+      }
+    };
+    d.showModal();
+  }
+
+  load();
+  return {
+    leave: () => (alive = false),
+    update: (parts) => {
+      if (parts[0] !== 'repertoire' || (parts[1] !== 'white' && parts[1] !== 'black')) return false;
+      const m = split(parts[2] ?? '');
+      if (parts[1] !== side) {
+        side = parts[1];
+        ahead = m;
+        line = null;
+      } else if (!m.every((x, i) => ahead[i] === x)) ahead = m;
+      moves = m;
+      load();
+      return true;
+    },
+    key: (e) => {
+      const where = { ArrowLeft: 'back', ArrowRight: 'next', Home: 'start' }[e.key];
+      if (where) {
+        e.preventDefault();
+        step(where);
+      }
+    },
+  };
+}
