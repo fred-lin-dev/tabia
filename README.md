@@ -34,6 +34,12 @@ de tes parties qui arrivent à chaque position. Une réponse qui rejoint une
 position déjà préparée n'est pas un trou. Les statistiques sont gardées 90 jours
 sur l'appareil et ne sont pas synchronisées.
 
+## Trou suivant
+
+Dans le répertoire, **Trou suivant** mène au trou le plus fréquent de la branche
+ouverte, puis remonte vers les branches voisines. Il suit les réglages de la
+page Trous.
+
 ## Stockfish
 
 Dans le répertoire, le bouton **Stockfish** affiche les trois meilleurs coups de

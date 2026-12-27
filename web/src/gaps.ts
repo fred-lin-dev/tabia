@@ -7,13 +7,64 @@ const LEVEL = 'tabia.gaps.level';
 const ONE_IN = 'tabia.gaps.onein';
 const PAGE = 50;
 
+function settings() {
+  const level = localStorage.getItem(LEVEL) ?? '';
+  return {
+    level: LEVELS.some((l) => l.id === level) ? level : '1600',
+    oneIn: Number(localStorage.getItem(ONE_IN)) || 50,
+  };
+}
+
+const wait = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
+
+/** Trous déjà proposés par « Trou suivant » : ils ne reviennent qu'une fois le tour fini. */
+const passed = new Set<string>();
+
+/**
+ * Trou suivant depuis une ligne du répertoire, avec les réglages de la page
+ * Trous. Renvoie null s'il n'y en a pas d'autre, ou si `current` devient faux.
+ */
+export async function nextGap(side: Side, moves: string[], say: (text: string) => void, current: () => boolean) {
+  const { level, oneIn } = settings();
+  api.addPositionStats(await cachedStats(level).catch(() => []), true);
+  let offline = false;
+  let problem: Error | null = null;
+  while (current()) {
+    const g = api.nextGap(side, moves, oneIn, [...passed], offline);
+    if (g === 'nothing') {
+      if (problem) throw problem;
+      if (!passed.size) return null;
+      passed.clear();
+    } else if ('found' in g) {
+      passed.add(g.found.key);
+      return { path: g.found.path, often: often(g.found.chance) };
+    } else {
+      say('Recherche…');
+      try {
+        if (!connected()) throw new LoginNeeded('Connecte-toi d’abord à Lichess.');
+        const s = await fetchStats(level, g.need);
+        api.addPositionStats([s], false);
+        await wait(150);
+      } catch (e) {
+        if (e instanceof TooFast) {
+          say('Lichess demande une pause d’une minute…');
+          await wait(61_000);
+        } else {
+          // Sans Lichess, on se contente de ce qui est déjà sur l'appareil.
+          offline = true;
+          problem = e as Error;
+        }
+      }
+    }
+  }
+  return null;
+}
+
 export function gaps(app: HTMLElement, side: Side): View {
   let alive = true;
   let run = 0; // change de valeur pour arrêter la recherche en cours
   let shown = PAGE;
-  let level = localStorage.getItem(LEVEL) ?? '1600';
-  if (!LEVELS.some((l) => l.id === level)) level = '1600';
-  let oneIn = Number(localStorage.getItem(ONE_IN)) || 50;
+  let { level, oneIn } = settings();
 
   app.className = 'home';
   app.innerHTML = `
@@ -42,8 +93,6 @@ export function gaps(app: HTMLElement, side: Side): View {
     localStorage.setItem(ONE_IN, String(oneIn));
     search();
   };
-
-  const wait = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
 
   async function search() {
     const mine = ++run;

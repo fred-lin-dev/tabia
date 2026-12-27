@@ -55,6 +55,8 @@ export interface Gaps {
   explored: number;
 }
 
+export type NextGap = 'nothing' | { need: string } | { found: { path: string[]; key: string; chance: number } };
+
 export interface PositionStats {
   key: string;
   total: number;
@@ -139,6 +141,8 @@ export const api = {
     change<ImportReport>({ do: 'import', side, pgn, max_moves }),
   addPositionStats: (stats: PositionStats[], reset: boolean) => call<null>({ do: 'add_position_stats', stats, reset }),
   gaps: (side: Side, one_in: number) => call<Gaps>({ do: 'gaps', side, one_in }),
+  nextGap: (side: Side, moves: string[], one_in: number, skip: string[], offline: boolean) =>
+    call<NextGap>({ do: 'next_gap', side, moves, one_in, skip, offline }),
   sans: (key: string, moves: string[]) => call<string[]>({ do: 'sans', key, moves }),
   export: async (side: Side) => call<string>({ do: 'export', side }),
 };

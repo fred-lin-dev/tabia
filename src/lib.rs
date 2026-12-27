@@ -29,6 +29,7 @@ enum Request {
     Sans { key: String, moves: Vec<String> },
     AddPositionStats { stats: Vec<PositionStats>, reset: bool },
     Gaps { side: Side, one_in: u32 },
+    NextGap { side: Side, moves: Vec<String>, one_in: u32, skip: Vec<String>, offline: bool },
     Files,
     TakeDirty,
     Merge { files: Vec<(String, String)> },
@@ -86,6 +87,9 @@ impl Tabia {
                 json(())
             }
             Request::Gaps { side, one_in } => json(c.gaps(side, one_in)),
+            Request::NextGap { side, moves, one_in, skip, offline } => {
+                json(c.next_gap(side, &moves, one_in, &skip, offline)?)
+            }
             Request::Files => json(c.files()?),
             Request::TakeDirty => json(c.take_dirty()?),
             Request::Merge { files } => json(c.merge(&files)?),

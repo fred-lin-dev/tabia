@@ -182,3 +182,8 @@ select {
 
 /* Dans le coin, pour ne pas couvrir les boutons sous l'échiquier. */
 @media (min-width: 860px) { #toast { left: auto; right: 1.25rem; transform: none; } }
+
+/* Hauteur fixe : le texte change, ce qui suit ne bouge pas. */
+.next-gap { display: flex; align-items: center; gap: .75rem; height: 2.75rem; margin-bottom: .5rem; }
+.next-gap > button { flex: none; }
+.next-gap span { min-width: 0; line-height: 1.2; }

@@ -1,5 +1,7 @@
 import { api, type Line, type Side } from './api';
 import { engineBlock } from './engineview';
+import { nextGap } from './gaps';
+import { login, LoginNeeded } from './lichess';
 import type { View } from './main';
 import { $, Board, esc, moveNumber, plural, report, san, sideName, squares, toast, toDests } from './ui';
 
@@ -25,6 +27,7 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
         <a class="button" data-side="white" href="#/repertoire/white"><i class="disc white"></i>Blancs</a>
         <a class="button" data-side="black" href="#/repertoire/black"><i class="disc black"></i>Noirs</a>
       </div>
+      <div class="next-gap"><button></button><span class="muted" role="status"></span></div>
       <div class="engine"></div>
       <div class="content"></div>
       <div class="row files"><button data-do="import">Importer un PGN</button><button data-do="export">Exporter</button></div>
@@ -49,6 +52,44 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
       setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
     } catch (e) {
       report(e);
+    }
+  };
+
+  // Trou suivant. Le texte à côté reste affiché tant qu'on est sur ce trou.
+  const gapButton = $('.next-gap button', app);
+  const gapInfo = $('.next-gap span', app);
+  let gapRun = 0;
+  let gapAt = '';
+  const place = () => `${side}/${moves.join(',')}`;
+
+  function sayGap(text: string) {
+    gapInfo.textContent = text;
+  }
+
+  /** Tu viens de jouer une réponse qui n'est pas encore enregistrée. */
+  const hasDraft = (l: Line) => l.nodes.some((n, i) => !n.saved && (i % 2 === 0) === (side === 'white'));
+
+  gapButton.onclick = async () => {
+    const mine = ++gapRun;
+    const from = place();
+    const current = () => alive && mine === gapRun && place() === from;
+    gapAt = from;
+    sayGap('');
+    try {
+      if (line && hasDraft(line)) {
+        if (!(await saveLine()) || !current()) return;
+      }
+      const g = await nextGap(side, moves, (t) => current() && sayGap(t), current);
+      if (!current()) return;
+      if (!g) return sayGap('Aucun autre trou.');
+      go(g.path);
+      gapAt = `${side}/${g.path.join(',')}`;
+      sayGap(g.often);
+    } catch (e) {
+      if (!current()) return;
+      if (!(e instanceof LoginNeeded)) return sayGap((e as Error).message);
+      gapInfo.innerHTML = '<button class="quiet">Se connecter à Lichess</button>';
+      $('button', gapInfo).onclick = () => login().catch(report);
     }
   };
 
@@ -89,6 +130,8 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
   function render(l: Line) {
     const mine = l.turn === side;
     const last = l.nodes.at(-1);
+    if (gapAt !== place()) sayGap('');
+    gapButton.textContent = hasDraft(l) ? 'Enregistrer et trou suivant' : 'Trou suivant';
     board.set({
       fen: l.key,
       orientation: side,
@@ -149,8 +192,10 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
       const added = await api.addLine(side, moves);
       toast(`${plural(added, 'coup ajouté', 'coups ajoutés')}.`);
       load();
+      return true;
     } catch (e) {
       report(e);
+      return false;
     }
   }
 

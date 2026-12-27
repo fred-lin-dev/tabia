@@ -220,6 +220,8 @@ pub struct Answered {
 /// Réponse fréquente sans suite préparée.
 #[derive(Serialize)]
 pub struct Gap {
+    /// Position à laquelle il faut répondre.
+    pub key: String,
     pub path: Vec<String>,
     pub line: Vec<String>,
     /// Part de tes parties qui passent par là, si tu suis ton répertoire.
@@ -234,6 +236,19 @@ pub struct Gaps {
     /// Prochaine position dont il faut demander les statistiques.
     pub next: Option<String>,
     pub explored: usize,
+    /// Positions sans statistiques, avec la part de tes parties qui y passent.
+    #[serde(skip)]
+    unknown: HashMap<String, f64>,
+}
+
+/// Où aller ensuite, depuis une ligne du répertoire.
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum NextGap {
+    Found { path: Vec<String>, key: String, chance: f64 },
+    /// Il faut d'abord les statistiques de cette position.
+    Need(String),
+    Nothing,
 }
 
 /// Statistiques d'une position : total des parties, puis (coup, parties).
@@ -707,9 +722,9 @@ impl Core {
 
         let parents = graph.parents();
         let mut found: HashMap<&str, Gap> = HashMap::new();
-        let gap = |chance: f64, steps: Vec<(String, String)>| {
+        let gap = |key: &str, chance: f64, steps: Vec<(String, String)>| {
             let (path, line) = steps.into_iter().unzip();
-            Gap { path, line, chance, best: chance }
+            Gap { key: key.to_string(), path, line, chance, best: chance }
         };
         let mut merge = |to, gap: Gap| match found.get_mut(to) {
             Some(g) => {
@@ -723,18 +738,18 @@ impl Core {
                 found.insert(to, gap);
             }
         };
-        let (mut next, mut explored): (Option<(&str, f64)>, usize) = (None, 0);
+        let (mut unknown, mut explored) = (HashMap::new(), 0);
         for (&key, &p) in &reach {
             if chess::turn_of(key) == side {
                 // Position enregistrée où ta réponse manque.
                 if graph.moves(key).is_empty() {
-                    merge(key, gap(p, shortest_path(key, &parents)));
+                    merge(key, gap(key, p, shortest_path(key, &parents)));
                 }
                 continue;
             }
             let Some(replies) = self.replies.get(key) else {
-                if p >= min && next.is_none_or(|(k, q)| (p, k) > (q, key)) {
-                    next = Some((key, p));
+                if p >= min {
+                    unknown.insert(key.to_string(), p);
                 }
                 continue;
             };
@@ -744,13 +759,78 @@ impl Core {
                 if !saved && graph.moves(&r.to_key).is_empty() {
                     let mut steps = shortest_path(key, &parents);
                     steps.push((r.uci.clone(), r.san.clone()));
-                    merge(&r.to_key, gap(p * r.share, steps));
+                    merge(&r.to_key, gap(&r.to_key, p * r.share, steps));
                 }
             }
         }
         let mut gaps: Vec<Gap> = found.into_values().filter(|g| g.chance >= min).collect();
         gaps.sort_by(|a, b| b.chance.total_cmp(&a.chance).then_with(|| a.path.cmp(&b.path)));
-        Gaps { gaps, next: next.map(|n| n.0.to_string()), explored }
+        let next = most_likely(&unknown, |_| true).map(|(k, _)| k.clone());
+        Gaps { gaps, next, explored, unknown }
+    }
+
+    /// Le trou le plus fréquent sous la position courante, sinon sous la
+    /// précédente, et ainsi de suite jusqu'au début. `skip` : trous déjà vus.
+    /// `offline` : se contenter des statistiques déjà connues.
+    pub fn next_gap(
+        &self,
+        side: Side,
+        moves: &[String],
+        one_in: u32,
+        skip: &[String],
+        offline: bool,
+    ) -> Result<NextGap> {
+        let all = self.gaps(side, one_in);
+        let graph = self.graph(side);
+        let (_, played) = replay_line(moves)?;
+        let mut line = vec![chess::start_key()];
+        line.extend(played.iter().map(|p| p.to_key.clone()));
+        let here = line.last().cloned().unwrap_or_default();
+        // Sans les statistiques en amont, on ne sait pas ce qui arrive en aval.
+        if let Some(k) = line.iter().find(|k| !offline && all.unknown.contains_key(*k)) {
+            return Ok(NextGap::Need(k.clone()));
+        }
+        for depth in (0..line.len()).rev() {
+            let below = self.paths_from(&graph, &line[depth]);
+            // Les trous sont déjà triés du plus fréquent au plus rare.
+            let best = all.gaps.iter().find(|g| {
+                below.contains_key(&g.key) && g.key != here && !skip.contains(&g.key)
+            });
+            // Un trou est au plus aussi fréquent que la position dont il part :
+            // inutile d'attendre les positions plus rares que le meilleur trouvé.
+            let need = most_likely(&all.unknown, |k| below.contains_key(k))
+                .filter(|(_, p)| !offline && best.is_none_or(|g| *p > g.chance));
+            if let Some((k, _)) = need {
+                return Ok(NextGap::Need(k.clone()));
+            }
+            if let Some(g) = best {
+                let mut path: Vec<String> = played[..depth].iter().map(|p| p.uci.clone()).collect();
+                path.extend(below[&g.key].iter().cloned());
+                return Ok(NextGap::Found { path, key: g.key.clone(), chance: g.chance });
+            }
+        }
+        Ok(NextGap::Nothing)
+    }
+
+    /// Chemin le plus court vers chaque position sous `from`, réponses
+    /// fréquentes non préparées comprises.
+    fn paths_from(&self, graph: &Graph, from: &str) -> HashMap<String, Vec<String>> {
+        let mut out = HashMap::from([(from.to_string(), Vec::new())]);
+        let mut todo = VecDeque::from([from.to_string()]);
+        while let Some(k) = todo.pop_front() {
+            let path = out[&k].clone();
+            let saved = graph.moves(&k).iter().map(|e| (&e.uci, &e.to_key));
+            let replies = self.replies.get(&k).into_iter().flatten().map(|r| (&r.uci, &r.to_key));
+            for (uci, to) in saved.chain(replies) {
+                if !out.contains_key(to) {
+                    let mut p = path.clone();
+                    p.push(uci.clone());
+                    out.insert(to.clone(), p);
+                    todo.push_back(to.clone());
+                }
+            }
+        }
+        out
     }
 
     // ---- Fichiers et fusion
@@ -905,6 +985,14 @@ impl Replay {
         let next = fsrs.next(card.unwrap_or_else(|| new_card(now)), now, rating).card;
         self.cards.insert(id, next);
     }
+}
+
+/// L'entrée la plus probable parmi celles que `keep` retient.
+fn most_likely(from: &HashMap<String, f64>, keep: impl Fn(&str) -> bool) -> Option<(&String, f64)> {
+    from.iter()
+        .filter(|(k, _)| keep(k))
+        .map(|(k, p)| (k, *p))
+        .max_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(b.0)))
 }
 
 /// Le chemin le plus court vers `key`, en (coup, notation).
@@ -1218,6 +1306,47 @@ mod tests {
             [("d4 Nf6".into(), 400), ("d4 d5 c4 c6".into(), 150), ("d4 f5".into(), 60)]
         );
         assert_eq!((g.next, g.explored), (None, 3));
+    }
+
+    #[test]
+    fn next_gap_stays_in_the_branch_then_climbs() {
+        let mut s = Core::default();
+        add(&mut s, Side::White, "d2d4 d7d5 c2c4 e7e6 b1c3");
+        let next = |s: &Core, line: &str, skip: &[String], offline| {
+            s.next_gap(Side::White, &uci(line), 20, skip, offline).unwrap()
+        };
+        let need = |s: &Core, line: &str| {
+            NextGap::Need(s.line(Side::White, &uci(line)).unwrap().key)
+        };
+        let path = |g: &NextGap| match g {
+            NextGap::Found { path, .. } => path.join(" "),
+            other => format!("{other:?}"),
+        };
+        let deep = "d2d4 d7d5 c2c4";
+        // Il faut d'abord savoir à quelle fréquence on arrive ici.
+        assert_eq!(next(&s, deep, &[], false), need(&s, "d2d4"));
+        assert_eq!(next(&s, deep, &[], true), NextGap::Nothing);
+        stats(&mut s, "d2d4", 1000, &[("d7d5", 500), ("g8f6", 400), ("f7f5", 60)]);
+        assert_eq!(next(&s, deep, &[], false), need(&s, deep));
+        stats(&mut s, deep, 1000, &[("e7e6", 200), ("c7c6", 500), ("d5c4", 200)]);
+
+        // 2... c6 (25 %) suffit : la position après 3. Cc3 (10 %) attendra.
+        let g = next(&s, deep, &[], false);
+        assert_eq!(path(&g), "d2d4 d7d5 c2c4 c7c6");
+        // Depuis ce trou, on remonte d'un cran, pas jusqu'à 1... Cf6 (40 %).
+        let at = "d2d4 d7d5 c2c4 c7c6";
+        assert_eq!(next(&s, at, &[], false), NextGap::Found {
+            path: uci("d2d4 d7d5 c2c4 d5c4"),
+            key: s.line(Side::White, &uci("d2d4 d7d5 c2c4 d5c4")).unwrap().key,
+            chance: 0.1,
+        });
+        // Les trous passés ne reviennent pas ; la branche finie, on en sort.
+        let keys: Vec<String> = [at, "d2d4 d7d5 c2c4 d5c4"]
+            .map(|l| s.line(Side::White, &uci(l)).unwrap().key)
+            .to_vec();
+        assert_eq!(next(&s, at, &keys, false), need(&s, "d2d4 d7d5 c2c4 e7e6 b1c3"));
+        assert_eq!(path(&next(&s, at, &keys, true)), "d2d4 g8f6");
+        assert_eq!(path(&next(&s, "", &[], true)), "d2d4 g8f6");
     }
 
     #[test]
