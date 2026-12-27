@@ -7,7 +7,8 @@ téléphone, et fonctionne hors connexion.
 ## Publier
 
 1. Dans ce dépôt : **Settings → Pages → Source : GitHub Actions**.
-2. Chaque envoi sur `main` teste, compile et publie l'application.
+2. Chaque envoi sur `main` teste, compile et publie l'application. Les appareils
+   se mettent à jour seuls à l'ouverture, jamais pendant une révision.
 
 ## Synchroniser plusieurs appareils
 

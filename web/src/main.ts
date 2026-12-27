@@ -75,8 +75,35 @@ async function main() {
   sync();
 }
 
-main();
+/** Une nouvelle version est prête, mais on attend un moment calme pour l'afficher. */
+let updateReady = false;
 
-if (import.meta.env.PROD && 'serviceWorker' in navigator) {
-  navigator.serviceWorker.register('sw.js').catch((e) => console.warn('Copie hors ligne impossible', e));
+/** Recharge si rien n'est en cours : ni révision, ni fenêtre ouverte, ni saisie. */
+function applyUpdate() {
+  if (!updateReady || location.hash.startsWith('#/revision')) return;
+  if (document.querySelector('dialog[open]') || document.activeElement?.matches('input, textarea, select')) return;
+  updateReady = false;
+  location.reload(); // l'adresse contient la ligne affichée : elle est conservée
 }
+
+function watchUpdates() {
+  const sw = navigator.serviceWorker;
+  let installed = sw.controller !== null; // faux à la toute première visite
+  sw.addEventListener('controllerchange', () => {
+    updateReady = installed;
+    installed = true;
+    applyUpdate();
+  });
+  sw.register('sw.js', { updateViaCache: 'none' })
+    .then((reg) => {
+      // Une application installée peut rester ouverte des jours sans se recharger.
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) reg.update().catch(() => {});
+      });
+    })
+    .catch((e) => console.warn('Copie hors ligne impossible', e));
+  setInterval(applyUpdate, 3000);
+}
+
+if (import.meta.env.PROD && 'serviceWorker' in navigator) watchUpdates();
+main();
