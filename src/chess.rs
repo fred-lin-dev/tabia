@@ -67,7 +67,7 @@ pub fn dests(pos: &Chess) -> BTreeMap<String, Vec<String>> {
     out
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Side {
     White,
@@ -76,13 +76,6 @@ pub enum Side {
 
 impl Side {
     pub const BOTH: [Side; 2] = [Side::White, Side::Black];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Side::White => "white",
-            Side::Black => "black",
-        }
-    }
 }
 
 impl From<Color> for Side {

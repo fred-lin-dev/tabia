@@ -1,26 +1,15 @@
-import { api, flushReviews, type Stats } from './api';
+import { api, type Stats } from './api';
 import type { View } from './main';
+import { bindSync, syncBlock } from './syncview';
 import { $, plural, report, sideName } from './ui';
 
 export function home(app: HTMLElement): View {
-  let alive = true;
   app.className = 'home';
-  app.innerHTML = '<p class="muted">Chargement…</p>';
 
-  async function load() {
-    try {
-      await flushReviews();
-      const s = await api.stats();
-      if (alive) render(s);
-    } catch (e) {
-      if (!alive) return;
-      app.innerHTML = `<h1>Connexion impossible</h1><p></p><button class="primary">Réessayer</button>`;
-      $('p', app).textContent = e instanceof Error ? e.message : String(e);
-      $('button', app).onclick = load;
-    }
-  }
+  const load = () => api.stats().then(render, report);
 
   function render(s: Stats) {
+    if (!app.classList.contains('home') || document.activeElement?.matches('.setting input')) return;
     const total = s.sides.reduce((n, x) => n + x.due + x.new_today, 0);
     const positions = s.sides.reduce((n, x) => n + x.positions, 0);
     if (!positions) {
@@ -30,8 +19,9 @@ export function home(app: HTMLElement): View {
         <div class="row">
           <a class="button primary" href="#/repertoire/white">Commencer avec les Blancs</a>
           <a class="button" href="#/repertoire/black">Commencer avec les Noirs</a>
-        </div>`;
-      return;
+        </div>
+        <section class="sync">${syncBlock()}</section>`;
+      return bindSync(app);
     }
     const next = s.next_due && new Date(s.next_due).toLocaleDateString('fr', { weekday: 'long', day: 'numeric', month: 'long' });
     app.innerHTML = `
@@ -52,15 +42,18 @@ export function home(app: HTMLElement): View {
       <p class="muted">${plural(s.reviewed_today, 'réponse')} aujourd’hui${
         s.retention === null ? '' : `, ${Math.round(s.retention * 100)} % justes sur 30 jours`}.</p>
       <label class="setting">Nouvelles positions par jour
-        <input type="number" min="0" max="9999" inputmode="numeric" value="${s.new_per_day}"></label>`;
-    $<HTMLInputElement>('.setting input', app).onchange = async (e) => {
-      const n = (e.target as HTMLInputElement).valueAsNumber;
-      if (!Number.isInteger(n) || n < 0) return load();
-      await api.setNewPerDay(n).catch(report);
+        <input type="number" min="0" max="9999" inputmode="numeric" value="${s.new_per_day}"></label>
+      <section class="sync">${syncBlock()}</section>`;
+    bindSync(app);
+    const input = $<HTMLInputElement>('.setting input', app);
+    input.onchange = async () => {
+      const n = input.valueAsNumber;
+      if (Number.isInteger(n) && n >= 0) await api.setNewPerDay(n).catch(report);
+      input.blur();
       load();
     };
   }
 
   load();
-  return { leave: () => (alive = false) };
+  return { refresh: load };
 }

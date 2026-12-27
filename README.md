@@ -1,34 +1,26 @@
 # Tabia
 
-Un répertoire d'ouvertures avec répétition espacée (FSRS), sur PC et téléphone,
-sans limite de coups. Les données restent sur ton PC.
+Un répertoire d'ouvertures avec répétition espacée (FSRS), sans serveur et sans
+limite de coups. L'application s'installe depuis le navigateur, sur PC et
+téléphone, et fonctionne hors connexion.
 
-## Lancer
+## Publier
 
-Il faut Rust, Node 22 ou plus récent, et un compilateur C (pour SQLite).
+1. Dans ce dépôt : **Settings → Pages → Source : GitHub Actions**.
+2. Chaque envoi sur `main` teste, compile et publie l'application.
 
-```bash
-cd web && npm ci && npm run build && cd ..
-cargo run --release
-```
+## Synchroniser plusieurs appareils
 
-Puis ouvre <http://127.0.0.1:8787>. L'interface est incluse dans l'exécutable :
-après une modification dans `web/`, relance les deux commandes.
+La progression passe par un second dépôt, **privé**, par exemple
+`tabia-donnees`. Dans l'application : **Réviser → Synchroniser mes appareils**,
+puis suis les étapes.
 
-## Sur le téléphone
-
-Installe [Tailscale](https://tailscale.com) sur le PC et le téléphone, avec le
-même compte, puis sur le PC :
-
-```bash
-tailscale serve --bg 8787
-```
-
-La commande affiche une adresse en `https://…ts.net`. Ouvre-la sur le
-téléphone et choisis « Ajouter à l'écran d'accueil ». Le PC doit être allumé.
-
-Tabia n'a pas de mot de passe. `--host 0.0.0.0` l'ouvre à tout le réseau
-local : à éviter hors de chez toi.
+- La clé GitHub ne doit donner accès qu'à ce dépôt, avec la permission
+  « Contents : Read and write ». Elle reste dans le navigateur de l'appareil.
+- Toutes les pages d'un même compte GitHub Pages partagent le stockage du
+  navigateur : n'y publie pas d'application en qui tu n'as pas confiance.
+- Sur iPhone, ajoute d'abord Tabia à l'écran d'accueil, puis colle la clé dans
+  l'application installée : son stockage est séparé de celui de Safari.
 
 ## Fonctionnement
 
@@ -42,20 +34,37 @@ local : à éviter hors de chez toi.
 
 ## Données
 
-Tout est dans `~/.local/share/tabia/tabia.db`, avec une copie par jour dans
-`sauvegardes/` (les 14 dernières). Ces copies sont sur le même disque : exporte
-aussi ton répertoire en PGN de temps en temps.
+L'appareil (IndexedDB) et le dépôt de synchro gardent les mêmes fichiers :
+
+- `repertoire.json` : coups et notes, datés. Le plus récent gagne, et une
+  suppression reste écrite pour ne pas être annulée par un autre appareil.
+- `revisions/AAAA-MM.json` : journal des réponses. Les cartes sont recalculées
+  en le rejouant, donc deux appareils utilisés hors connexion se rejoignent.
+
+Sans synchro, effacer les données du navigateur efface tout : pense à exporter
+ton répertoire en PGN. Cet export ne contient pas les révisions.
 
 ## Développement
 
-`cargo run` puis, dans `web/`, `npm run dev`. Tests : `cargo test`.
+Il faut Rust, Node 22 ou plus récent, et :
+
+```bash
+rustup target add wasm32-unknown-unknown
+```
+
+```bash
+cargo install wasm-bindgen-cli --version 0.2.131 --locked
+```
+
+Puis, dans `web/` : `npm ci` et `npm run dev`. Tests du cœur : `cargo test`.
 
 | Fichier | Rôle |
 |---|---|
 | `src/chess.rs` | clés de position, coups légaux |
 | `src/pgn.rs` | import et export PGN |
-| `src/store.rs` | SQLite, graphe du répertoire, planification |
-| `src/api.rs` | API HTTP |
+| `src/core.rs` | état, planification, fusion |
+| `src/lib.rs` | lien WebAssembly |
+| `web/src/sync.ts` | échanges avec GitHub |
 | `web/src/` | interface (chessground) |
 
 ## Suite prévue

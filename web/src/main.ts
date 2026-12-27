@@ -2,14 +2,21 @@ import 'chessground/assets/chessground.base.css';
 import 'chessground/assets/chessground.brown.css';
 import 'chessground/assets/chessground.cburnett.css';
 import './style.css';
-import { flushReviews, pendingCount, type Side } from './api';
+import { onChange, reload, start, type Side } from './api';
 import { home } from './home';
 import { repertoire } from './repertoire';
 import { review } from './review';
-import { $, report } from './ui';
+import { onStatus, soon, sync } from './sync';
+import { $, toast } from './ui';
 
 /** Une vue renvoie de quoi se nettoyer quand on la quitte. */
-export type View = { key?: (e: KeyboardEvent) => void; update?: (parts: string[]) => boolean; leave?: () => void };
+export type View = {
+  key?: (e: KeyboardEvent) => void;
+  update?: (parts: string[]) => boolean;
+  /** Les données ont pu changer (autre appareil, autre onglet) ou la synchro avance. */
+  refresh?: () => void;
+  leave?: () => void;
+};
 
 let view: View = {};
 
@@ -29,15 +36,43 @@ function route() {
   });
 }
 
-addEventListener('hashchange', route);
-addEventListener('keydown', (e) => {
-  const t = e.target as HTMLElement;
-  if (e.ctrlKey || e.metaKey || e.altKey || t.closest('input, textarea, select, dialog')) return;
-  view.key?.(e);
-});
-setInterval(() => {
-  if (pendingCount()) flushReviews().catch(() => {});
-}, 10_000);
+async function main() {
+  try {
+    await start();
+  } catch (e) {
+    const p = document.createElement('p');
+    p.textContent = `Tabia n’a pas pu démarrer. ${e instanceof Error ? e.message : e}`;
+    $('#app').className = 'home';
+    $('#app').replaceChildren(p);
+    return;
+  }
+  navigator.storage?.persist?.().catch(() => {});
+  addEventListener('hashchange', route);
+  addEventListener('keydown', (e) => {
+    const t = e.target as HTMLElement;
+    if (e.ctrlKey || e.metaKey || e.altKey || t.closest('input, textarea, select, dialog')) return;
+    view.key?.(e);
+  });
+  onChange(() => soon());
+  let failed = '';
+  onStatus((s, news) => {
+    // L'accueil affiche déjà les erreurs ; ailleurs, on les signale une fois.
+    if (s.state === 'error' && s.message !== failed) toast(`Synchro : ${s.message}`);
+    if (s.state === 'error') failed = s.message;
+    if (s.state === 'idle') failed = '';
+    if (news || location.hash.replace(/^#\/?/, '') === '') view.refresh?.();
+  });
+  document.addEventListener('visibilitychange', async () => {
+    if (!document.hidden && (await reload().catch(() => false))) view.refresh?.();
+    sync();
+  });
+  addEventListener('online', () => sync());
+  route();
+  sync();
+}
 
-route();
-flushReviews().catch(report);
+main();
+
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js').catch((e) => console.warn('Copie hors ligne impossible', e));
+}

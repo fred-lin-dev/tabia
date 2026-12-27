@@ -25,7 +25,7 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
         <a class="button" data-side="black" href="#/repertoire/black"><i class="disc black"></i>Noirs</a>
       </div>
       <div class="content"></div>
-      <div class="row files"><button data-do="import">Importer un PGN</button><a class="button" data-do="export">Exporter</a></div>
+      <div class="row files"><button data-do="import">Importer un PGN</button><button data-do="export">Exporter</button></div>
     </section>
     <dialog></dialog>`;
   const board = new Board($('.board', app));
@@ -33,6 +33,17 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
   board.onMove = (uci) => go([...moves, uci]);
   app.querySelectorAll<HTMLElement>('[data-go]').forEach((b) => (b.onclick = () => step(b.dataset.go!)));
   $('[data-do=import]', app).onclick = openImport;
+  $('[data-do=export]', app).onclick = async () => {
+    try {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([await api.export(side)], { type: 'application/x-chess-pgn' }));
+      a.download = `tabia-${sideName(side).toLowerCase()}.pgn`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+    } catch (e) {
+      report(e);
+    }
+  };
 
   function split(s: string) {
     return s.split(',').filter(Boolean);
@@ -83,7 +94,6 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
       },
     });
     app.querySelectorAll<HTMLElement>('[data-side]').forEach((a) => a.setAttribute('aria-current', String(a.dataset.side === side)));
-    $<HTMLAnchorElement>('[data-do=export]', app).href = `/api/export/${side}`;
 
     const unsaved = l.nodes.filter((n) => !n.saved).length;
     const list = l.nodes
@@ -121,7 +131,7 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
 
   async function saveLine() {
     try {
-      const { added } = await api.addLine(side, moves);
+      const added = await api.addLine(side, moves);
       toast(`${plural(added, 'coup ajouté', 'coups ajoutés')}.`);
       load();
     } catch (e) {
@@ -131,11 +141,11 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
 
   async function remove(l: Line, uci: string) {
     try {
-      const { removed } = await api.deleteMove(side, l.key, uci, true);
+      const removed = await api.countDelete(side, l.key, uci);
       const name = san(l.moves.find((m) => m.uci === uci)!.san);
       const rest = removed > 1 ? ` et ${plural(removed - 1, 'coup qui suit', 'coups qui suivent')}` : '';
       if (!confirm(`Supprimer ${name}${rest} ?`)) return;
-      await api.deleteMove(side, l.key, uci, false);
+      await api.deleteMove(side, l.key, uci);
       ahead = moves;
       load();
     } catch (e) {
@@ -188,6 +198,8 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
   load();
   return {
     leave: () => (alive = false),
+    // On ne redessine pas sous les doigts de quelqu'un qui écrit une note.
+    refresh: () => void (document.activeElement?.tagName !== 'TEXTAREA' && load()),
     update: (parts) => {
       if (parts[0] !== 'repertoire' || (parts[1] !== 'white' && parts[1] !== 'black')) return false;
       const m = split(parts[2] ?? '');

@@ -1,5 +1,6 @@
-import { api, flushReviews, sendReview, type Card, type Side } from './api';
+import { api, type Card, type Side } from './api';
 import type { View } from './main';
+import { soon } from './sync';
 import { $, Board, esc, moveNumber, plural, report, san, squares, toDests } from './ui';
 
 type Phase = 'ask' | 'right' | 'wrong';
@@ -28,7 +29,6 @@ export function review(app: HTMLElement, side?: Side): View {
 
   (async () => {
     try {
-      await flushReviews();
       queue = (await api.queue(side)).cards;
       if (alive) next();
     } catch (e) {
@@ -125,9 +125,7 @@ export function review(app: HTMLElement, side?: Side): View {
   }
 
   function submit(rating: number) {
-    sendReview(card, rating, played).catch(() =>
-      report(new Error('Réponse gardée sur cet appareil, elle partira dès que ton PC répondra.')),
-    );
+    api.answer(card, rating, played).catch(report);
   }
 
   function render() {
@@ -168,6 +166,7 @@ export function review(app: HTMLElement, side?: Side): View {
   }
 
   function finish() {
+    soon(0);
     app.className = 'home';
     app.innerHTML = done
       ? `<h1>Séance terminée</h1>

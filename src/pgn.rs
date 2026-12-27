@@ -12,7 +12,7 @@ use shakmaty::Chess;
 
 use crate::{
     chess::{self, Played},
-    store::Graph,
+    core::Graph,
 };
 
 #[derive(Default)]

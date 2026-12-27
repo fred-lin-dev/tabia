@@ -1,3 +1,7 @@
+import init, { Tabia } from './core/tabia';
+import wasmUrl from './core/tabia_bg.wasm?url';
+import * as store from './storage';
+
 export type Side = 'white' | 'black';
 
 export interface Line {
@@ -8,7 +12,7 @@ export interface Line {
   dests: Record<string, string[]>;
   moves: { uci: string; san: string; cards: number }[];
   note: string;
-  due: string | null;
+  due: number | null;
 }
 
 export interface Card {
@@ -31,7 +35,7 @@ export interface Stats {
   sides: { side: Side; positions: number; learned: number; due: number; new_today: number }[];
   reviewed_today: number;
   retention: number | null;
-  next_due: string | null;
+  next_due: number | null;
   new_per_day: number;
 }
 
@@ -45,85 +49,81 @@ export interface ImportReport {
   ambiguous: number;
 }
 
-/** Le serveur n'a pas répondu, par opposition à une requête refusée. */
-export class Unreachable extends Error {}
+export interface CoreFile {
+  path: string;
+  text: string;
+}
 
-async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
-  let res: Response;
-  try {
-    res = await fetch(`/api/${path}`, {
-      method,
-      headers: body === undefined ? {} : { 'content-type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-  } catch {
-    throw new Unreachable('Ton PC ne répond pas. Vérifie que Tabia y est lancé.');
-  }
-  // Un relais (Tailscale) répond 502 à 504 quand le serveur derrière lui est arrêté.
-  if (res.status >= 502 && res.status <= 504) {
-    throw new Unreachable('Ton PC répond, mais Tabia n’y est pas lancé.');
-  }
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error ?? `Erreur ${res.status}`);
-  return data as T;
+let core: Tabia;
+
+/** La journée commence à 4 h, heure locale, comme dans Anki. */
+function clock() {
+  const d = new Date();
+  const start = new Date(d.getFullYear(), d.getMonth(), d.getDate() - (d.getHours() < 4 ? 1 : 0), 4);
+  const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 1, 4);
+  return { now: d.getTime(), day_start: start.getTime(), day_end: end.getTime() };
+}
+
+function call<T>(request: { do: string } & Record<string, unknown>): T {
+  return JSON.parse(core.call(JSON.stringify(request), JSON.stringify(clock()))) as T;
+}
+
+const newId = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(9)), (b) => b.toString(36).padStart(2, '0')).join('');
+
+/** Appelé après chaque modification faite sur cet appareil. */
+let changed: () => void = () => {};
+export const onChange = (f: () => void) => (changed = f);
+
+export async function start() {
+  await init({ module_or_path: wasmUrl });
+  core = new Tabia();
+  await reload();
+}
+
+/** Reprend ce qu'un autre onglet a pu enregistrer. Renvoie vrai si l'état a changé. */
+export async function reload(): Promise<boolean> {
+  const files = await store.readFiles();
+  const news = mergeFiles(files);
+  call<CoreFile[]>({ do: 'take_dirty' }); // tout vient du stockage : rien à réécrire
+  return news;
+}
+
+export const mergeFiles = (files: CoreFile[]) =>
+  call<boolean>({ do: 'merge', files: files.map((f) => [f.path, f.text]) });
+export const allFiles = () => call<CoreFile[]>({ do: 'files' });
+
+/** Écrit sur l'appareil ce qui a changé, en gardant le travail d'un autre onglet. */
+export async function persist() {
+  const dirty = call<CoreFile[]>({ do: 'take_dirty' });
+  if (dirty.length) await store.writeFiles(dirty, (theirs) => {
+    mergeFiles(theirs);
+    call({ do: 'take_dirty' });
+    const paths = new Set(dirty.map((f) => f.path));
+    return allFiles().filter((f) => paths.has(f.path));
+  });
+}
+
+async function change<T>(request: { do: string } & Record<string, unknown>): Promise<T> {
+  const result = call<T>(request);
+  await persist();
+  changed();
+  return result;
 }
 
 export const api = {
-  stats: () => call<Stats>('GET', 'stats'),
-  setNewPerDay: (n: number) => call('PUT', 'settings', { new_per_day: n }),
-  line: (side: Side, moves: string[]) => call<Line>('GET', `line?side=${side}&moves=${moves.join(',')}`),
-  addLine: (side: Side, moves: string[]) => call<{ added: number }>('POST', 'line', { side, moves }),
-  deleteMove: (side: Side, key: string, uci: string, dry_run: boolean) =>
-    call<{ removed: number }>('POST', 'move/delete', { side, key, uci, dry_run }),
-  setNote: (side: Side, key: string, text: string) => call('PUT', 'note', { side, key, text }),
-  queue: (side?: Side) => call<{ cards: Card[] }>('GET', side ? `queue?side=${side}` : 'queue'),
+  stats: async () => call<Stats>({ do: 'stats' }),
+  setNewPerDay: (n: number) => change<null>({ do: 'set_new_per_day', n }),
+  line: async (side: Side, moves: string[]) => call<Line>({ do: 'line', side, moves }),
+  addLine: (side: Side, moves: string[]) => change<number>({ do: 'add_line', side, moves }),
+  countDelete: async (side: Side, key: string, uci: string) => call<number>({ do: 'count_delete', side, key, uci }),
+  deleteMove: (side: Side, key: string, uci: string) =>
+    change<number>({ do: 'delete_move', side, key, uci, id: newId() }),
+  setNote: (side: Side, key: string, text: string) => change<null>({ do: 'set_note', side, key, text }),
+  queue: async (side?: Side) => call<{ cards: Card[] }>({ do: 'queue', side: side ?? null }),
+  answer: (c: Card, rating: number, played: string) =>
+    change<boolean>({ do: 'answer', id: newId(), side: c.side, key: c.key, rating, played, version: c.version }),
   import: (side: Side, pgn: string, max_moves: number) =>
-    call<ImportReport>('POST', 'import', { side, pgn, max_moves }),
+    change<ImportReport>({ do: 'import', side, pgn, max_moves }),
+  export: async (side: Side) => call<string>({ do: 'export', side }),
 };
-
-interface PendingReview {
-  id: string;
-  side: Side;
-  key: string;
-  rating: number;
-  played: string;
-  version: number;
-}
-
-const PENDING = 'tabia.pending';
-const readPending = (): PendingReview[] => JSON.parse(localStorage.getItem(PENDING) ?? '[]');
-const writePending = (p: PendingReview[]) => localStorage.setItem(PENDING, JSON.stringify(p));
-
-/**
- * Les réponses passent par localStorage : une coupure réseau sur le téléphone
- * ne perd rien, et l'identifiant empêche de compter deux fois un renvoi.
- */
-export function sendReview(card: Card, rating: number, played: string) {
-  // randomUUID n'existe pas en HTTP simple sur le réseau local.
-  const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
-  writePending([...readPending(), { id, side: card.side, key: card.key, rating, played, version: card.version }]);
-  return flushReviews();
-}
-
-let flushing: Promise<void> | null = null;
-
-export function flushReviews(): Promise<void> {
-  // Remise à zéro dans `finally` : toujours après l'affectation, même si la file est vide.
-  flushing ??= flush().finally(() => (flushing = null));
-  return flushing;
-}
-
-async function flush() {
-  for (let p = readPending()[0]; p; p = readPending()[0]) {
-    try {
-      await call('POST', 'review', p);
-    } catch (e) {
-      if (e instanceof Unreachable) throw e;
-      console.warn('Réponse refusée par le serveur', e);
-    }
-    const done = p.id;
-    writePending(readPending().filter((r) => r.id !== done));
-  }
-}
-
-export const pendingCount = () => readPending().length;

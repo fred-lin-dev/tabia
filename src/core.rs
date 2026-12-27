@@ -1,0 +1,1013 @@
+//! État de l'application, en mémoire : coups, notes et journal des réponses.
+//!
+//! Tout est conçu pour fusionner deux appareils utilisés chacun de leur côté :
+//! - un coup ou une note porte une date, et la plus récente gagne. Une
+//!   suppression reste écrite, sinon l'autre appareil ferait revenir le coup ;
+//! - les réponses forment un journal en ajout seul, réuni par identifiant. Les
+//!   cartes FSRS ne sont jamais enregistrées : on les recalcule en le rejouant.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+
+use anyhow::{Context, Result, bail, ensure};
+use chrono::{DateTime, Utc};
+use rs_fsrs::{Card, FSRS, Parameters, Rating, Seed};
+use serde::{Deserialize, Serialize};
+use shakmaty::{Chess, Position};
+
+use crate::{
+    chess::{self, Played, Side},
+    pgn,
+};
+
+const FORMAT: u32 = 1;
+const REPERTOIRE: &str = "repertoire.json";
+const DEFAULT_NEW_PER_DAY: usize = 20;
+
+/// L'instant présent et les bornes de la journée locale, fournis par le navigateur.
+#[derive(Clone, Copy, Deserialize)]
+pub struct Clock {
+    pub now: i64,
+    pub day_start: i64,
+    pub day_end: i64,
+}
+
+#[derive(Clone, Debug)]
+pub struct Edge {
+    pub uci: String,
+    pub san: String,
+    pub to_key: String,
+}
+
+/// Répertoire d'une couleur. C'est un graphe de positions, pas un arbre :
+/// les transpositions se rejoignent d'elles-mêmes.
+#[derive(Default)]
+pub struct Graph(HashMap<String, Vec<Edge>>);
+
+impl Graph {
+    pub fn moves(&self, key: &str) -> &[Edge] {
+        self.0.get(key).map_or(&[], Vec::as_slice)
+    }
+
+    fn reachable(&self, from: &str) -> HashSet<String> {
+        let mut seen = HashSet::from([from.to_string()]);
+        let mut todo = vec![from];
+        while let Some(k) = todo.pop() {
+            for e in self.moves(k) {
+                if seen.insert(e.to_key.clone()) {
+                    todo.push(&e.to_key);
+                }
+            }
+        }
+        seen
+    }
+
+    /// Positions dans l'ordre des lignes, pour apprendre une variante d'un bloc.
+    fn line_order(&self) -> Vec<String> {
+        let start = chess::start_key();
+        let (mut seen, mut out, mut todo) = (HashSet::new(), Vec::new(), vec![start]);
+        while let Some(k) = todo.pop() {
+            if seen.insert(k.clone()) {
+                todo.extend(self.moves(&k).iter().rev().map(|e| e.to_key.clone()));
+                out.push(k);
+            }
+        }
+        out
+    }
+
+    /// Pour chaque position, le coup qui y mène par le chemin le plus court.
+    fn parents(&self) -> HashMap<&str, (&str, &Edge)> {
+        let start = chess::start_key();
+        let mut out = HashMap::new();
+        let Some((start, _)) = self.0.get_key_value(&start) else { return out };
+        let mut todo = VecDeque::from([start.as_str()]);
+        while let Some(k) = todo.pop_front() {
+            for e in self.moves(k) {
+                if e.to_key != *start && !out.contains_key(e.to_key.as_str()) {
+                    out.insert(e.to_key.as_str(), (k, e));
+                    todo.push_back(&e.to_key);
+                }
+            }
+        }
+        out
+    }
+
+    fn edge_ids(&self, side: Side) -> impl Iterator<Item = (Side, String, String)> {
+        self.0.iter().flat_map(move |(k, v)| v.iter().map(move |e| (side, k.clone(), e.uci.clone())))
+    }
+
+    fn own_positions(&self, side: Side) -> impl Iterator<Item = &String> {
+        self.0.keys().filter(move |k| chess::turn_of(k) == side)
+    }
+}
+
+#[derive(Serialize)]
+pub struct Node {
+    pub uci: String,
+    pub san: String,
+    pub key: String,
+    pub saved: bool,
+}
+
+#[derive(Serialize)]
+pub struct Choice {
+    pub uci: String,
+    pub san: String,
+    /// Nombre de tes positions à réviser au-delà de ce coup.
+    pub cards: usize,
+}
+
+#[derive(Serialize)]
+pub struct LineView {
+    pub nodes: Vec<Node>,
+    pub key: String,
+    pub turn: Side,
+    pub check: bool,
+    pub dests: BTreeMap<String, Vec<String>>,
+    pub moves: Vec<Choice>,
+    pub note: String,
+    /// Date en millisecondes, comme toutes celles échangées avec l'interface.
+    pub due: Option<i64>,
+}
+
+#[derive(Serialize)]
+pub struct Answer {
+    pub uci: String,
+    pub san: String,
+    pub key: String,
+}
+
+#[derive(Serialize)]
+pub struct QueueCard {
+    pub side: Side,
+    pub key: String,
+    pub previous_key: Option<String>,
+    pub last_move: Option<String>,
+    pub check: bool,
+    pub line: Vec<String>,
+    /// Même ligne en UCI, pour l'ouvrir dans le répertoire.
+    pub path: Vec<String>,
+    pub dests: BTreeMap<String, Vec<String>>,
+    pub answers: Vec<Answer>,
+    /// Jours avant la prochaine révision pour À revoir, Difficile, Bien, Facile.
+    pub intervals: [i64; 4],
+    pub is_new: bool,
+    pub version: i64,
+    pub note: String,
+}
+
+#[derive(Serialize)]
+pub struct Queue {
+    pub cards: Vec<QueueCard>,
+}
+
+#[derive(Serialize)]
+pub struct SideStats {
+    pub side: Side,
+    pub positions: usize,
+    pub learned: usize,
+    pub due: usize,
+    pub new_today: usize,
+}
+
+#[derive(Serialize)]
+pub struct Stats {
+    pub sides: Vec<SideStats>,
+    pub reviewed_today: usize,
+    /// Part de réponses justes sur 30 jours, hors premières fois.
+    pub retention: Option<f64>,
+    pub next_due: Option<i64>,
+    pub new_per_day: usize,
+}
+
+#[derive(Serialize)]
+pub struct ImportReport {
+    pub added: usize,
+    pub known: usize,
+    pub games: usize,
+    pub skipped_games: usize,
+    pub errors: usize,
+    pub truncated: usize,
+    /// Positions où plusieurs de tes coups sont enregistrés.
+    pub ambiguous: usize,
+}
+
+#[derive(Deserialize)]
+pub struct Answered {
+    pub id: String,
+    pub side: Side,
+    pub key: String,
+    pub rating: u8,
+    pub played: String,
+    pub version: i64,
+}
+
+type PosId = (Side, String);
+
+struct MoveRec {
+    at: i64,
+    alive: bool,
+    san: String,
+    to_key: String,
+}
+
+/// Réponse du journal. La note 0 marque une remise à zéro de la carte.
+#[derive(Clone, PartialEq)]
+struct Review {
+    side: Side,
+    key: String,
+    at: i64,
+    rating: u8,
+    played: String,
+}
+
+/// Résultat du journal rejoué.
+#[derive(Default)]
+struct Replay {
+    cards: HashMap<PosId, Card>,
+    /// (date, première fois, juste) pour chaque réponse.
+    answers: Vec<(i64, bool, bool)>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct RepertoireFile {
+    format: u32,
+    new_per_day: (i64, usize),
+    /// (couleur, position, coup, date, présent)
+    moves: Vec<(Side, String, String, i64, bool)>,
+    /// (couleur, position, date, texte)
+    notes: Vec<(Side, String, i64, String)>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ReviewFile {
+    format: u32,
+    /// (identifiant, couleur, position, date, note, coup joué)
+    reviews: Vec<(String, Side, String, i64, u8, String)>,
+}
+
+#[derive(Serialize)]
+pub struct File {
+    pub path: String,
+    pub text: String,
+}
+
+pub struct Core {
+    moves: HashMap<(Side, String, String), MoveRec>,
+    notes: HashMap<PosId, (i64, String)>,
+    new_per_day: (i64, usize),
+    reviews: HashMap<String, Review>,
+    replay: Replay,
+    last_at: i64,
+    dirty: BTreeSet<String>,
+}
+
+impl Default for Core {
+    fn default() -> Self {
+        Self {
+            moves: HashMap::new(),
+            notes: HashMap::new(),
+            new_per_day: (0, DEFAULT_NEW_PER_DAY),
+            reviews: HashMap::new(),
+            replay: Replay::default(),
+            last_at: 0,
+            dirty: BTreeSet::new(),
+        }
+    }
+}
+
+impl Core {
+    /// Date strictement croissante : garde l'ordre des coups d'un import, et
+    /// passe après tout ce qu'on a vu, même si l'horloge d'un appareil avance.
+    fn tick(&mut self, now: i64) -> i64 {
+        self.last_at = now.max(self.last_at + 1);
+        self.last_at
+    }
+
+    fn graph(&self, side: Side) -> Graph {
+        let mut edges: Vec<_> =
+            self.moves.iter().filter(|((s, ..), m)| *s == side && m.alive).collect();
+        edges.sort_by(|(ka, a), (kb, b)| (a.at, ka).cmp(&(b.at, kb)));
+        let mut g = Graph::default();
+        for ((_, from, uci), m) in edges {
+            let e = Edge { uci: uci.clone(), san: m.san.clone(), to_key: m.to_key.clone() };
+            g.0.entry(from.clone()).or_default().push(e);
+        }
+        // Après une fusion, une suite peut avoir perdu le coup qui y menait.
+        let alive = g.reachable(&chess::start_key());
+        g.0.retain(|k, _| alive.contains(k));
+        g
+    }
+
+    fn note(&self, side: Side, key: &str) -> String {
+        self.notes.get(&(side, key.to_string())).map_or(String::new(), |n| n.1.clone())
+    }
+
+    fn card(&self, side: Side, key: &str) -> Option<&Card> {
+        self.replay.cards.get(&(side, key.to_string()))
+    }
+
+    // ---- Répertoire
+
+    pub fn line(&self, side: Side, moves: &[String]) -> Result<LineView> {
+        let graph = self.graph(side);
+        let (pos, played) = replay_line(moves)?;
+        let nodes = played
+            .into_iter()
+            .map(|p| Node {
+                saved: graph.moves(&p.from_key).iter().any(|e| e.uci == p.uci),
+                uci: p.uci,
+                san: p.san,
+                key: p.to_key,
+            })
+            .collect();
+        let key = chess::key(&pos);
+        let moves: Vec<Choice> = graph
+            .moves(&key)
+            .iter()
+            .map(|e| Choice {
+                uci: e.uci.clone(),
+                san: e.san.clone(),
+                cards: graph
+                    .reachable(&e.to_key)
+                    .iter()
+                    .filter(|k| chess::turn_of(k) == side && !graph.moves(k).is_empty())
+                    .count(),
+            })
+            .collect();
+        let due = self
+            .card(side, &key)
+            .filter(|_| !moves.is_empty())
+            .map(|c| c.due.timestamp_millis());
+        Ok(LineView {
+            nodes,
+            turn: pos.turn().into(),
+            check: pos.is_check(),
+            dests: chess::dests(&pos),
+            moves,
+            note: self.note(side, &key),
+            due,
+            key,
+        })
+    }
+
+    fn insert(&mut self, side: Side, moves: Vec<Played>, now: i64) -> usize {
+        let mut added = 0;
+        for m in moves {
+            let id = (side, m.from_key, m.uci);
+            if self.moves.get(&id).is_some_and(|r| r.alive) {
+                continue;
+            }
+            let at = self.tick(now);
+            self.moves.insert(id, MoveRec { at, alive: true, san: m.san, to_key: m.to_key });
+            added += 1;
+        }
+        if added > 0 {
+            self.dirty.insert(REPERTOIRE.into());
+        }
+        added
+    }
+
+    pub fn add_line(&mut self, side: Side, moves: &[String], now: i64) -> Result<usize> {
+        let (_, played) = replay_line(moves)?;
+        Ok(self.insert(side, played, now))
+    }
+
+    /// Coups qui disparaissent avec celui-ci : lui, et tout ce qui n'est plus
+    /// atteignable sans lui.
+    fn doomed(&self, side: Side, key: &str, uci: &str) -> Vec<(Side, String, String)> {
+        let mut graph = self.graph(side);
+        let before: HashSet<_> = graph.edge_ids(side).collect();
+        if let Some(v) = graph.0.get_mut(key) {
+            v.retain(|e| e.uci != uci);
+        }
+        let alive = graph.reachable(&chess::start_key());
+        graph.0.retain(|k, _| alive.contains(k));
+        let after: HashSet<_> = graph.edge_ids(side).collect();
+        before.difference(&after).cloned().collect()
+    }
+
+    pub fn count_delete(&self, side: Side, key: &str, uci: &str) -> usize {
+        self.doomed(side, key, uci).len()
+    }
+
+    pub fn delete_move(&mut self, side: Side, key: &str, uci: &str, id: String, now: i64) -> usize {
+        let doomed = self.doomed(side, key, uci);
+        if doomed.is_empty() {
+            return 0;
+        }
+        let at = self.tick(now);
+        for d in &doomed {
+            if let Some(m) = self.moves.get_mut(d) {
+                (m.at, m.alive) = (at, false);
+            }
+        }
+        self.dirty.insert(REPERTOIRE.into());
+        if self.card(side, key).is_some() {
+            // La bonne réponse a changé : la carte repart de zéro.
+            let r = Review { side, key: key.into(), at, rating: 0, played: uci.into() };
+            self.log(id, r);
+        }
+        doomed.len()
+    }
+
+    pub fn set_note(&mut self, side: Side, key: &str, text: &str, now: i64) -> Result<()> {
+        chess::from_key(key)?;
+        let text = text.trim();
+        if self.note(side, key) != text {
+            let at = self.tick(now);
+            self.notes.insert((side, key.into()), (at, text.into()));
+            self.dirty.insert(REPERTOIRE.into());
+        }
+        Ok(())
+    }
+
+    pub fn import(&mut self, side: Side, text: &str, max_ply: usize, now: i64) -> Result<ImportReport> {
+        let parsed = pgn::parse(text, max_ply)?;
+        let total = parsed.moves.len();
+        let added = self.insert(side, parsed.moves, now);
+        for (key, text) in &parsed.notes {
+            let old = self.note(side, key);
+            if old.is_empty() {
+                self.set_note(side, key, text, now)?;
+            } else if !old.contains(text.as_str()) {
+                self.set_note(side, key, &format!("{old}\n{text}"), now)?;
+            }
+        }
+        let graph = self.graph(side);
+        Ok(ImportReport {
+            added,
+            known: total - added,
+            games: parsed.games,
+            skipped_games: parsed.skipped_games,
+            errors: parsed.errors,
+            truncated: parsed.truncated,
+            ambiguous: graph.own_positions(side).filter(|k| graph.moves(k).len() > 1).count(),
+        })
+    }
+
+    pub fn export(&self, side: Side) -> String {
+        let title = match side {
+            Side::White => "Répertoire blanc",
+            Side::Black => "Répertoire noir",
+        };
+        let notes = self
+            .notes
+            .iter()
+            .filter(|((s, _), (_, text))| *s == side && !text.is_empty())
+            .map(|((_, k), (_, text))| (k.clone(), text.clone()))
+            .collect();
+        pgn::export(&self.graph(side), &notes, title)
+    }
+
+    pub fn set_new_per_day(&mut self, n: usize, now: i64) {
+        self.new_per_day = (self.tick(now), n.min(9999));
+        self.dirty.insert(REPERTOIRE.into());
+    }
+
+    // ---- Révision
+
+    fn new_left(&self, c: Clock) -> usize {
+        let done = self.replay.answers.iter().filter(|(at, new, _)| *new && *at >= c.day_start).count();
+        self.new_per_day.1.saturating_sub(done)
+    }
+
+    pub fn queue(&self, sides: &[Side], clock: Clock) -> Result<Queue> {
+        let fsrs = scheduler();
+        let now = date(clock.now)?;
+        let mut new_left = self.new_left(clock);
+        let (mut due, mut fresh) = (Vec::new(), Vec::new());
+        for &side in sides {
+            let graph = self.graph(side);
+            let parents = graph.parents();
+            for key in graph.line_order() {
+                let answers = graph.moves(&key);
+                if chess::turn_of(&key) != side || answers.is_empty() {
+                    continue;
+                }
+                let card = self.card(side, &key);
+                match card {
+                    Some(c) if c.due.timestamp_millis() >= clock.day_end => continue,
+                    None if new_left == 0 => continue,
+                    None => new_left -= 1,
+                    _ => {}
+                }
+                let pos = chess::from_key(&key)?;
+                let (mut line, mut path, mut k) = (Vec::new(), Vec::new(), key.as_str());
+                while let Some((from, e)) = parents.get(k) {
+                    line.push(e.san.clone());
+                    path.push(e.uci.clone());
+                    k = from;
+                }
+                line.reverse();
+                path.reverse();
+                let log = fsrs.repeat(card.cloned().unwrap_or_else(|| new_card(now)), now);
+                let out = QueueCard {
+                    side,
+                    previous_key: parents.get(key.as_str()).map(|p| p.0.to_string()),
+                    last_move: path.last().cloned(),
+                    check: pos.is_check(),
+                    line,
+                    path,
+                    dests: chess::dests(&pos),
+                    answers: answers
+                        .iter()
+                        .map(|e| Answer {
+                            uci: e.uci.clone(),
+                            san: e.san.clone(),
+                            key: e.to_key.clone(),
+                        })
+                        .collect(),
+                    intervals: [Rating::Again, Rating::Hard, Rating::Good, Rating::Easy]
+                        .map(|r| log[&r].card.scheduled_days),
+                    is_new: card.is_none(),
+                    version: card.map_or(0, version),
+                    note: self.note(side, &key),
+                    key,
+                };
+                match card {
+                    Some(c) => due.push((c.due, out)),
+                    None => fresh.push(out),
+                }
+            }
+        }
+        due.sort_by_key(|(d, _)| *d);
+        Ok(Queue { cards: due.into_iter().map(|(_, c)| c).chain(fresh).collect() })
+    }
+
+    /// Enregistre une réponse. Renvoie faux si la carte a changé depuis que la
+    /// séance l'a chargée (révisée ailleurs, ou coup supprimé).
+    pub fn answer(&mut self, a: Answered, now: i64) -> Result<bool> {
+        ensure!((1..=4).contains(&a.rating), "note inconnue : {}", a.rating);
+        let gone = chess::turn_of(&a.key) != a.side || self.graph(a.side).moves(&a.key).is_empty();
+        if gone || self.card(a.side, &a.key).map_or(0, version) != a.version {
+            return Ok(false);
+        }
+        let at = self.tick(now);
+        let r = Review { side: a.side, key: a.key, at, rating: a.rating, played: a.played };
+        self.log(a.id, r);
+        Ok(true)
+    }
+
+    fn log(&mut self, id: String, r: Review) {
+        self.dirty.insert(month_file(r.at));
+        // `tick` garantit que cette entrée est la dernière : inutile de tout rejouer.
+        self.replay.apply(&scheduler(), &r);
+        self.reviews.insert(id, r);
+    }
+
+    pub fn stats(&self, clock: Clock) -> Stats {
+        let mut left = self.new_left(clock);
+        let mut next_due: Option<i64> = None;
+        let mut sides = Vec::new();
+        for side in Side::BOTH {
+            let graph = self.graph(side);
+            let (mut positions, mut learned, mut due) = (0, 0, 0);
+            for k in graph.own_positions(side) {
+                positions += 1;
+                if let Some(c) = self.card(side, k) {
+                    let at = c.due.timestamp_millis();
+                    learned += 1;
+                    due += usize::from(at < clock.day_end);
+                    next_due = Some(next_due.map_or(at, |d| d.min(at)));
+                }
+            }
+            let new_today = left.min(positions - learned);
+            left -= new_today;
+            sides.push(SideStats { side, positions, learned, due, new_today });
+        }
+        let month_ago = clock.now - 30 * 86_400_000;
+        let seen: Vec<bool> = self
+            .replay
+            .answers
+            .iter()
+            .filter(|(at, new, _)| !new && *at >= month_ago)
+            .map(|a| a.2)
+            .collect();
+        Stats {
+            sides,
+            reviewed_today: self.replay.answers.iter().filter(|a| a.0 >= clock.day_start).count(),
+            retention: (!seen.is_empty())
+                .then(|| seen.iter().filter(|ok| **ok).count() as f64 / seen.len() as f64),
+            next_due,
+            new_per_day: self.new_per_day.1,
+        }
+    }
+
+    // ---- Fichiers et fusion
+
+    /// Tous les fichiers. Leur contenu ne dépend que de l'état : deux appareils
+    /// à jour produisent les mêmes octets.
+    pub fn files(&self) -> Result<Vec<File>> {
+        let mut paths: BTreeSet<String> = self.reviews.values().map(|r| month_file(r.at)).collect();
+        if !self.moves.is_empty() || !self.notes.is_empty() || self.new_per_day.0 > 0 {
+            paths.insert(REPERTOIRE.into());
+        }
+        self.write(paths)
+    }
+
+    /// Fichiers modifiés depuis le dernier appel.
+    pub fn take_dirty(&mut self) -> Result<Vec<File>> {
+        let paths = std::mem::take(&mut self.dirty);
+        self.write(paths)
+    }
+
+    fn write(&self, paths: BTreeSet<String>) -> Result<Vec<File>> {
+        let mut months: BTreeMap<String, Vec<_>> = BTreeMap::new();
+        for (id, r) in &self.reviews {
+            let path = month_file(r.at);
+            if paths.contains(&path) {
+                months.entry(path).or_default().push((
+                    id.clone(), r.side, r.key.clone(), r.at, r.rating, r.played.clone(),
+                ));
+            }
+        }
+        let mut out = Vec::new();
+        for (path, mut reviews) in months {
+            reviews.sort_by(|a, b| (a.3, &a.0).cmp(&(b.3, &b.0)));
+            let text = one_per_line(&serde_json::to_value(ReviewFile { format: FORMAT, reviews })?)?;
+            out.push(File { path, text });
+        }
+        if paths.contains(REPERTOIRE) {
+            let mut moves: Vec<_> = self
+                .moves
+                .iter()
+                .map(|((s, k, u), m)| (*s, k.clone(), u.clone(), m.at, m.alive))
+                .collect();
+            moves.sort_by(|a, b| (a.3, a).cmp(&(b.3, b)));
+            let mut notes: Vec<_> =
+                self.notes.iter().map(|((s, k), (at, t))| (*s, k.clone(), *at, t.clone())).collect();
+            notes.sort_by(|a, b| (a.2, a).cmp(&(b.2, b)));
+            let file = RepertoireFile { format: FORMAT, new_per_day: self.new_per_day, moves, notes };
+            let text = one_per_line(&serde_json::to_value(file)?)?;
+            out.push(File { path: REPERTOIRE.into(), text });
+        }
+        Ok(out)
+    }
+
+    /// Fusionne des fichiers venus du stockage local ou d'un autre appareil.
+    /// Rien n'est modifié si l'un d'eux est illisible. Renvoie vrai si l'état a changé.
+    pub fn merge(&mut self, files: &[(String, String)]) -> Result<bool> {
+        let (mut reps, mut logs) = (Vec::new(), Vec::new());
+        for (path, text) in files {
+            let v: serde_json::Value =
+                serde_json::from_str(text).with_context(|| format!("{path} est illisible"))?;
+            if v["format"].as_u64().is_some_and(|f| f > u64::from(FORMAT)) {
+                bail!("{path} vient d'une version plus récente de Tabia : recharge l'application");
+            }
+            if path == REPERTOIRE {
+                let f: RepertoireFile =
+                    serde_json::from_value(v).with_context(|| format!("{path} est abîmé"))?;
+                // On rejoue chaque coup : ça vérifie le fichier et retrouve la notation.
+                let mut recs = Vec::with_capacity(f.moves.len());
+                for (side, key, uci, at, alive) in f.moves {
+                    let id = (side, key, uci);
+                    if self.moves.get(&id).is_some_and(|m| (m.at, m.alive) >= (at, alive)) {
+                        continue;
+                    }
+                    let mut pos = chess::from_key(&id.1)?;
+                    let m = chess::parse_uci(&pos, &id.2)?;
+                    let p = chess::play(&mut pos, m);
+                    recs.push((id, MoveRec { at, alive, san: p.san, to_key: p.to_key }));
+                }
+                reps.push((recs, f.notes, f.new_per_day));
+            } else if path.starts_with("revisions/") {
+                let f: ReviewFile =
+                    serde_json::from_value(v).with_context(|| format!("{path} est abîmé"))?;
+                logs.extend(f.reviews);
+            }
+        }
+        let mut changed = false;
+        for (recs, notes, per_day) in reps {
+            for (id, rec) in recs {
+                self.last_at = self.last_at.max(rec.at);
+                self.moves.insert(id, rec);
+                changed = true;
+            }
+            for (side, key, at, text) in notes {
+                self.last_at = self.last_at.max(at);
+                let id = (side, key);
+                if self.notes.get(&id).is_none_or(|n| (n.0, &n.1) < (at, &text)) {
+                    self.notes.insert(id, (at, text));
+                    changed = true;
+                }
+            }
+            if per_day > self.new_per_day {
+                self.last_at = self.last_at.max(per_day.0);
+                self.new_per_day = per_day;
+                changed = true;
+            }
+        }
+        if changed {
+            self.dirty.insert(REPERTOIRE.into());
+        }
+        let mut new_reviews = false;
+        for (id, side, key, at, rating, played) in logs {
+            if !self.reviews.contains_key(&id) {
+                self.last_at = self.last_at.max(at);
+                self.dirty.insert(month_file(at));
+                self.reviews.insert(id, Review { side, key, at, rating, played });
+                new_reviews = true;
+            }
+        }
+        if new_reviews {
+            self.replay_all();
+        }
+        Ok(changed || new_reviews)
+    }
+
+    fn replay_all(&mut self) {
+        let mut log: Vec<_> = self.reviews.iter().collect();
+        log.sort_by(|a, b| (a.1.at, a.0).cmp(&(b.1.at, b.0)));
+        let fsrs = scheduler();
+        self.replay = Replay::default();
+        for (_, r) in log {
+            self.replay.apply(&fsrs, r);
+        }
+    }
+}
+
+impl Replay {
+    fn apply(&mut self, fsrs: &FSRS, r: &Review) {
+        let id = (r.side, r.key.clone());
+        let rating = match r.rating {
+            1 => Rating::Again,
+            2 => Rating::Hard,
+            3 => Rating::Good,
+            4 => Rating::Easy,
+            _ => {
+                self.cards.remove(&id);
+                return;
+            }
+        };
+        let Ok(now) = date(r.at) else { return };
+        let card = self.cards.remove(&id);
+        self.answers.push((r.at, card.is_none(), r.rating > 1));
+        let next = fsrs.next(card.unwrap_or_else(|| new_card(now)), now, rating).card;
+        self.cards.insert(id, next);
+    }
+}
+
+/// JSON avec une entrée de liste par ligne, pour des différences lisibles dans git.
+fn one_per_line(v: &serde_json::Value) -> Result<String> {
+    let obj = v.as_object().context("objet attendu")?;
+    let mut parts = Vec::new();
+    for (k, v) in obj {
+        let list = v.as_array().filter(|a| a.iter().any(|x| x.is_array()));
+        let body = match list {
+            Some(a) => {
+                let rows: Vec<String> = a.iter().map(ToString::to_string).collect();
+                format!("[\n{}\n]", rows.join(",\n"))
+            }
+            None => v.to_string(),
+        };
+        parts.push(format!("{}: {body}", serde_json::to_string(k)?));
+    }
+    Ok(format!("{{\n{}\n}}\n", parts.join(",\n")))
+}
+
+fn date(ms: i64) -> Result<DateTime<Utc>> {
+    DateTime::from_timestamp_millis(ms).context("date invalide")
+}
+
+fn month_file(ms: i64) -> String {
+    let d = date(ms).unwrap_or_default();
+    format!("revisions/{}.json", d.format("%Y-%m"))
+}
+
+fn replay_line(moves: &[String]) -> Result<(Chess, Vec<Played>)> {
+    let mut pos = Chess::default();
+    let mut out = Vec::new();
+    for uci in moves {
+        let m = chess::parse_uci(&pos, uci)?;
+        out.push(chess::play(&mut pos, m));
+    }
+    Ok((pos, out))
+}
+
+fn version(c: &Card) -> i64 {
+    c.last_review.timestamp_millis()
+}
+
+fn new_card(now: DateTime<Utc>) -> Card {
+    Card { due: now, last_review: now, ..Card::default() }
+}
+
+/// Planification en jours entiers : les ratés sont rejoués dans la même
+/// séance par l'interface, sans paliers en minutes.
+fn scheduler() -> FSRS {
+    FSRS::new(Parameters { enable_short_term: false, seed: Seed::Empty, ..Parameters::default() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DAY: i64 = 86_400_000;
+    const T0: i64 = 1_800_000_000_000;
+
+    fn clock(now: i64) -> Clock {
+        Clock { now, day_start: now - now % DAY, day_end: now - now % DAY + DAY }
+    }
+
+    fn uci(line: &str) -> Vec<String> {
+        line.split(' ').filter(|s| !s.is_empty()).map(Into::into).collect()
+    }
+
+    fn add(s: &mut Core, side: Side, line: &str) -> usize {
+        s.add_line(side, &uci(line), T0).unwrap()
+    }
+
+    fn queue(s: &Core, now: i64) -> Vec<QueueCard> {
+        s.queue(&Side::BOTH, clock(now)).unwrap().cards
+    }
+
+    fn answer(s: &mut Core, id: &str, c: &QueueCard, rating: u8, now: i64) -> bool {
+        let a = Answered {
+            id: id.into(),
+            side: c.side,
+            key: c.key.clone(),
+            rating,
+            played: c.answers[0].uci.clone(),
+            version: c.version,
+        };
+        s.answer(a, now).unwrap()
+    }
+
+    fn delete(s: &mut Core, line: &str, m: &str, now: i64) -> usize {
+        let key = s.line(Side::White, &uci(line)).unwrap().key;
+        s.delete_move(Side::White, &key, m, format!("del{now}"), now)
+    }
+
+    fn edges(s: &Core, side: Side) -> HashSet<(Side, String, String)> {
+        s.graph(side).edge_ids(side).collect()
+    }
+
+    fn pull(to: &mut Core, from: &Core) -> bool {
+        let f: Vec<_> = from.files().unwrap().into_iter().map(|f| (f.path, f.text)).collect();
+        to.merge(&f).unwrap()
+    }
+
+    fn texts(s: &Core) -> Vec<(String, String)> {
+        s.files().unwrap().into_iter().map(|f| (f.path, f.text)).collect()
+    }
+
+    #[test]
+    fn transpositions_share_one_position() {
+        let mut s = Core::default();
+        add(&mut s, Side::White, "d2d4 d7d5 c2c4 e7e6 b1c3 g8f6 c1g5");
+        // Même position par l'ordre anglais : seul le chemin s'ajoute.
+        assert_eq!(add(&mut s, Side::White, "c2c4 e7e6 d2d4 d7d5 b1c3 g8f6 c1g5"), 4);
+        let v = s.line(Side::White, &uci("c2c4 e7e6 d2d4 d7d5")).unwrap();
+        assert_eq!(v.moves[0].san, "Nc3");
+    }
+
+    #[test]
+    fn delete_keeps_what_a_transposition_still_reaches() {
+        let mut s = Core::default();
+        add(&mut s, Side::White, "d2d4 d7d5 c2c4 e7e6 b1c3");
+        add(&mut s, Side::White, "c2c4 e7e6 d2d4 d7d5 b1c3");
+        assert_eq!(s.count_delete(Side::White, &chess::start_key(), "c2c4"), 4);
+        assert_eq!(edges(&s, Side::White).len(), 9);
+        assert_eq!(delete(&mut s, "", "c2c4", T0 + 1), 4);
+        assert_eq!(edges(&s, Side::White).len(), 5);
+        assert_eq!(delete(&mut s, "", "d2d4", T0 + 2), 5);
+        assert_eq!(delete(&mut s, "", "d2d4", T0 + 3), 0);
+    }
+
+    #[test]
+    fn only_own_moves_become_cards() {
+        let mut s = Core::default();
+        add(&mut s, Side::Black, "e2e4 c7c6 d2d4 d7d5 b1c3");
+        let q = queue(&s, T0);
+        let sans: Vec<_> = q.iter().map(|c| c.answers[0].san.as_str()).collect();
+        assert_eq!(sans, ["c6", "d5"]);
+        assert_eq!(q[1].line, ["e4", "c6", "d4"]);
+        assert_eq!(q[1].last_move.as_deref(), Some("d2d4"));
+    }
+
+    #[test]
+    fn review_schedules_and_ignores_stale_cards() {
+        let mut s = Core::default();
+        add(&mut s, Side::White, "e2e4");
+        let c = queue(&s, T0).remove(0);
+        assert!(c.is_new && c.intervals[0] >= 1);
+        assert!(c.intervals.is_sorted(), "{:?}", c.intervals);
+        assert!(answer(&mut s, "a", &c, 3, T0));
+        assert!(!answer(&mut s, "b", &c, 1, T0), "carte périmée");
+        assert!(queue(&s, T0).is_empty());
+
+        let c2 = queue(&s, T0 + DAY * c.intervals[2]).remove(0);
+        assert!(!c2.is_new && c2.intervals[2] > c.intervals[2]);
+        assert_eq!(s.stats(clock(T0)).reviewed_today, 1);
+    }
+
+    #[test]
+    fn new_cards_respect_the_daily_limit() {
+        let mut s = Core::default();
+        add(&mut s, Side::White, "d2d4 d7d5 c2c4 e7e6 b1c3 g8f6 c1g5");
+        s.set_new_per_day(2, T0);
+        let q = queue(&s, T0);
+        assert_eq!(q.len(), 2);
+        answer(&mut s, "a", &q[0], 3, T0);
+        assert_eq!(queue(&s, T0).len(), 1);
+        assert_eq!(s.stats(clock(T0)).sides[0].new_today, 1);
+        assert_eq!(queue(&s, T0 + DAY).len(), 2);
+    }
+
+    #[test]
+    fn deleting_your_move_resets_the_card() {
+        let mut s = Core::default();
+        add(&mut s, Side::White, "e2e4");
+        let c = queue(&s, T0).remove(0);
+        answer(&mut s, "a", &c, 4, T0);
+        delete(&mut s, "", "e2e4", T0 + 5);
+        add(&mut s, Side::White, "d2d4");
+        assert!(queue(&s, T0 + 9)[0].is_new);
+        let mut other = Core::default();
+        pull(&mut other, &s);
+        assert!(queue(&other, T0 + 9)[0].is_new);
+    }
+
+    #[test]
+    fn castling_and_promotion_round_trip() {
+        let mut s = Core::default();
+        add(&mut s, Side::White, "e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 e1g1");
+        // Le roque « roi prend tour » doit donner le même coup.
+        assert_eq!(add(&mut s, Side::White, "e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 e1h1"), 0);
+        add(&mut s, Side::White, "a2a4 b7b5 a4b5 a7a6 b5a6 c8b7 a6b7 h7h6 b7a8n");
+        let mut t = Core::default();
+        pull(&mut t, &s);
+        assert_eq!(edges(&s, Side::White), edges(&t, Side::White));
+    }
+
+    #[test]
+    fn export_then_import_restores_everything() {
+        let mut s = Core::default();
+        let pgn = "1. d4 {Gambit dame} d5 (1... Nf6 2. c4 e6 3. Nc3 Bb4 (3... d5 4. Bg5)) \
+                   2. c4 e6 (2... c6 {Slave} 3. Nf3) (2... dxc4 3. e4) 3. Nc3 Nf6 4. Bg5 Be7 *\n\n\
+                   1. c4 e6 2. d4 d5 *";
+        let r = s.import(Side::White, pgn, 80, T0).unwrap();
+        assert_eq!((r.games, r.errors), (2, 0));
+        let text = s.export(Side::White);
+        let mut t = Core::default();
+        let r2 = t.import(Side::White, &text, 200, T0).unwrap();
+        assert_eq!(r2.errors, 0, "{text}");
+        assert_eq!(edges(&s, Side::White), edges(&t, Side::White), "{text}");
+        assert_eq!(t.export(Side::White).matches('{').count(), 2);
+        assert_eq!(t.import(Side::White, &text, 200, T0).unwrap().added, 0);
+    }
+
+    #[test]
+    fn two_devices_converge() {
+        let mut pc = Core::default();
+        add(&mut pc, Side::White, "d2d4 d7d5 c2c4 e7e6 b1c3");
+        let mut tel = Core::default();
+        assert!(pull(&mut tel, &pc));
+
+        // Chacun travaille hors connexion.
+        let q = queue(&pc, T0);
+        answer(&mut pc, "pc1", &q[0], 3, T0 + 10);
+        delete(&mut pc, "d2d4 d7d5 c2c4", "e7e6", T0 + 20);
+        answer(&mut tel, "tel1", &q[1], 1, T0 + 15);
+        answer(&mut tel, "tel2", &q[0], 3, T0 + 30); // la même carte des deux côtés
+        tel.add_line(Side::White, &uci("d2d4 g8f6 c2c4"), T0 + 40).unwrap();
+        tel.set_note(Side::White, &q[0].key, "départ", T0 + 50).unwrap();
+
+        pull(&mut pc, &tel);
+        pull(&mut tel, &pc);
+        assert_eq!(texts(&pc), texts(&tel));
+        assert!(!pull(&mut pc, &tel), "une seconde fusion ne change rien");
+        assert_eq!(pc.stats(clock(T0 + 60)).reviewed_today, 3);
+        // La suppression tient, l'ajout de l'autre appareil aussi.
+        assert_eq!(edges(&tel, Side::White).len(), 5);
+        assert_eq!(tel.stats(clock(T0 + 60)).sides[0].learned, 2);
+    }
+
+    #[test]
+    fn a_move_can_come_back_after_deletion() {
+        let mut a = Core::default();
+        add(&mut a, Side::White, "e2e4");
+        let mut b = Core::default();
+        pull(&mut b, &a);
+        delete(&mut a, "", "e2e4", T0 + 5);
+        pull(&mut b, &a);
+        assert!(edges(&b, Side::White).is_empty());
+        // L'horloge de b retarde : l'ajout passe quand même après la suppression.
+        b.add_line(Side::White, &uci("e2e4"), T0 - DAY).unwrap();
+        pull(&mut a, &b);
+        assert_eq!(edges(&a, Side::White).len(), 1);
+    }
+
+    #[test]
+    fn unreadable_files_change_nothing() {
+        let mut s = Core::default();
+        add(&mut s, Side::White, "e2e4");
+        let mut t = Core::default();
+        let mut files = texts(&s);
+        files.push(("revisions/2026-01.json".into(), "{".into()));
+        assert!(t.merge(&files).is_err());
+        assert!(t.files().unwrap().is_empty());
+        let newer = [(REPERTOIRE.to_string(), "{\"format\": 2}".to_string())];
+        assert!(t.merge(&newer).unwrap_err().to_string().contains("plus récente"));
+    }
+}
