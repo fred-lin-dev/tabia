@@ -1,6 +1,6 @@
 import { api, type Line } from './api';
 import { analyse, LINES, stop, type Analysis, type Suggestion } from './engine';
-import { $, esc, moveNumber, san } from './ui';
+import { $, esc, moveNumber } from './ui';
 
 const ON = 'tabia.engine';
 
@@ -83,8 +83,8 @@ export function engineBlock(root: HTMLElement, play: (uci: string) => void, best
     info.textContent = `Profondeur ${latest.depth}${latest.done ? '' : '…'}`;
     rows.innerHTML = latest.lines.slice(0, LINES).map((s) => {
       const [first, ...rest] = api.sans(l.key, s.moves);
-      const tail = rest.map((m, i) => `${moveNumber(ply + i + 1)} ${esc(san(m))}`).join(' ');
-      return `<button data-uci="${s.moves[0]}"><span class="score">${score(s.score)}</span><strong>${esc(san(first))}</strong><span class="tail">${tail}</span></button>`;
+      const tail = rest.map((m, i) => `${moveNumber(ply + i + 1)} ${esc(m)}`).join(' ');
+      return `<button data-uci="${s.moves[0]}"><span class="score">${score(s.score)}</span><strong>${esc(first)}</strong><span class="tail">${tail}</span></button>`;
     }).join('');
     best(latest.lines[0]?.moves[0] ?? null);
   }

@@ -7,9 +7,6 @@ import type { Side } from './api';
 export const esc = (s: string) =>
   s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-const FR: Record<string, string> = { K: 'R', Q: 'D', R: 'T', B: 'F', N: 'C' };
-/** Notation française à l'écran ; les PGN restent en notation standard. */
-export const san = (s: string) => s.replace(/[KQRBN]/g, (c) => FR[c]);
 
 export const plural = (n: number, one: string, many = `${one}s`) =>
   `${n.toLocaleString('fr')} ${n < 2 ? one : many}`;

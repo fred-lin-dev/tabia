@@ -1,7 +1,7 @@
 import { api, type Card, type Side } from './api';
 import type { View } from './main';
 import { soon } from './sync';
-import { $, Board, esc, moveNumber, plural, report, san, squares, toDests } from './ui';
+import { $, Board, esc, moveNumber, plural, report, squares, toDests } from './ui';
 
 type Phase = 'ask' | 'right' | 'wrong';
 
@@ -131,9 +131,9 @@ export function review(app: HTMLElement, side?: Side): View {
   function render() {
     const c = card;
     const again = failed.has(c);
-    const line = c.line.map((m, i) => `${moveNumber(i)} ${esc(san(m))}`).join(' ');
-    const names = c.answers.map((a) => esc(san(a.san))).join(' ou ');
-    const others = c.answers.filter((a) => a.uci !== played).map((a) => esc(san(a.san)));
+    const line = c.line.map((m, i) => `${moveNumber(i)} ${esc(m)}`).join(' ');
+    const names = c.answers.map((a) => esc(a.san)).join(' ou ');
+    const others = c.answers.filter((a) => a.uci !== played).map((a) => esc(a.san));
     const open = `<a href="#/repertoire/${c.side}/${c.path.join(',')}">Ouvrir dans le répertoire</a>`;
     const note = c.note ? `<p class="note">${esc(c.note)}</p>` : '';
     const tag = again ? 'À rejouer' : c.is_new ? 'Nouvelle' : 'Révision';
@@ -172,8 +172,8 @@ export function review(app: HTMLElement, side?: Side): View {
       ? `<h1>Séance terminée</h1>
         <p>${plural(right, 'réponse juste', 'réponses justes')} sur ${done}.</p>
         ${missed.length ? `<h2>À retravailler</h2><ul class="missed">${missed.map((c) => `
-          <li><a href="#/repertoire/${c.side}/${c.path.join(',')}">${c.line.map((m, i) => `${moveNumber(i)} ${esc(san(m))}`).join(' ') || 'Position de départ'}</a>
-          <strong>${c.answers.map((a) => esc(san(a.san))).join(' ou ')}</strong></li>`).join('')}</ul>` : ''}
+          <li><a href="#/repertoire/${c.side}/${c.path.join(',')}">${c.line.map((m, i) => `${moveNumber(i)} ${esc(m)}`).join(' ') || 'Position de départ'}</a>
+          <strong>${c.answers.map((a) => esc(a.san)).join(' ou ')}</strong></li>`).join('')}</ul>` : ''}
         <a class="button primary" href="#/">Retour à l’accueil</a>`
       : `<h1>Rien à réviser</h1><p>Aucune position n’est prévue aujourd’hui.</p><a class="button" href="#/">Retour à l’accueil</a>`;
   }

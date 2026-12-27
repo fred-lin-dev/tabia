@@ -1,7 +1,7 @@
 import { api, type Gaps, type Side } from './api';
 import { cachedStats, connected, fetchStats, LEVELS, login, LoginNeeded, logout, TooFast } from './lichess';
 import type { View } from './main';
-import { $, esc, moveNumber, plural, report, san, sideName } from './ui';
+import { $, esc, moveNumber, plural, report, sideName } from './ui';
 
 const LEVEL = 'tabia.gaps.level';
 const ONE_IN = 'tabia.gaps.onein';
@@ -147,8 +147,8 @@ export function gaps(app: HTMLElement, side: Side): View {
   function show(g: Gaps) {
     list.innerHTML = g.gaps.slice(0, shown).map((x) => {
       const ply = x.line.length - 1;
-      const before = x.line.slice(0, -1).map((m, i) => `${moveNumber(i)} ${esc(san(m))}`).join(' ');
-      const last = x.line.length ? `${ply % 2 ? '' : moveNumber(ply)} <strong>${esc(san(x.line[ply]))}</strong>` : '<strong>Ton premier coup</strong>';
+      const before = x.line.slice(0, -1).map((m, i) => `${moveNumber(i)} ${esc(m)}`).join(' ');
+      const last = x.line.length ? `${ply % 2 ? '' : moveNumber(ply)} <strong>${esc(x.line[ply])}</strong>` : '<strong>Ton premier coup</strong>';
       return `<li><a href="#/repertoire/${side}/${x.path.join(',')}">
         <span class="line">${before} ${last}</span>
         <span class="often">${often(x.chance)}</span></a></li>`;
