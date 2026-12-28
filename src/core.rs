@@ -660,7 +660,7 @@ impl Core {
     }
 
     /// Entraînement libre sur tout ce qui suit une position, sans planification.
-    pub fn drill(&self, side: Side, moves: &[String], mode: Mode) -> Result<Training> {
+    pub fn drill(&self, side: Side, moves: &[String], mode: Mode, clock: Clock) -> Result<Training> {
         let graph = self.graph(side);
         let (pos, played) = replay_line(moves)?;
         let here = chess::key(&pos);
@@ -676,10 +676,12 @@ impl Core {
         let mut left: HashSet<String> = targets.iter().cloned().collect();
         let parents = graph.parents_from(&here);
         let mut out = Training { lines: Vec::new(), cards: HashMap::new() };
+        // Pas de limite de nouvelles positions ici.
+        let planned = |k: &str| self.card(side, k).is_none_or(|c| c.due.timestamp_millis() < clock.day_end);
         for key in &targets {
             if left.contains(key) {
                 let (path, prefix) = (trace(key, &parents), prefix.clone());
-                self.push_line(&mut out, &graph, side, mode, prefix, path, key, &mut left, |_| true)?;
+                self.push_line(&mut out, &graph, side, mode, prefix, path, key, &mut left, planned)?;
             }
         }
         Ok(out)
@@ -1503,7 +1505,7 @@ mod tests {
         add(&mut s, Side::White, "d2d4 d7d5 c2c4 e7e6 b1c3");
         add(&mut s, Side::White, "d2d4 d7d5 c2c4 c7c6 g1f3");
         add(&mut s, Side::White, "d2d4 g8f6 c2c4");
-        let drill = |line: &str, mode| s.drill(Side::White, &uci(line), mode).unwrap();
+        let drill = |line: &str, mode| s.drill(Side::White, &uci(line), mode, clock(T0)).unwrap();
         assert_eq!(lines(&drill("d2d4 d7d5", Mode::Lines)), [
             "d4 d5 [c4] e6 [Nc3]",
             "d4 d5 [c4] c6 [Nf3]",
@@ -1518,8 +1520,28 @@ mod tests {
         // Boucle de coups : la recherche s'arrête et n'oublie rien.
         let mut t = Core::default();
         add(&mut t, Side::White, "g1f3 g8f6 f3g1 f6g8 e2e4 e7e5 g1f3");
-        let d = t.drill(Side::White, &[], Mode::Lines).unwrap();
+        let d = t.drill(Side::White, &[], Mode::Lines, clock(T0)).unwrap();
         assert_eq!(d.cards.len(), 3);
+    }
+
+    #[test]
+    fn drill_ignores_the_daily_limit_and_knows_what_is_due() {
+        let mut s = Core::default();
+        add(&mut s, Side::White, "d2d4 d7d5 c2c4 e7e6 b1c3");
+        s.set_new_per_day(0, T0);
+        let kinds = |s: &Core, now| {
+            let t = s.drill(Side::White, &[], Mode::Lines, clock(now)).unwrap();
+            let l = &t.lines[0];
+            l.steps.iter().filter_map(|x| t.cards.get(&x.key)).map(|c| (c.kind, c.version)).collect::<Vec<_>>()
+        };
+        let before = kinds(&s, T0);
+        assert!(before.len() == 3 && before.iter().all(|(k, _)| *k == Kind::New));
+        let key = s.drill(Side::White, &[], Mode::Lines, clock(T0)).unwrap().lines[0].steps[0].key.clone();
+        let a = Answered { id: "a".into(), side: Side::White, key, version: 0, rating: 3, played: "d2d4".into() };
+        assert!(s.answer(a, T0).unwrap().is_some());
+        assert_eq!(s.stats(clock(T0)).sides[0].learned, 1);
+        assert_eq!(kinds(&s, T0)[0].0, Kind::Known);
+        assert_eq!(kinds(&s, T0 + 60 * 86_400_000)[0].0, Kind::Due);
     }
 
     #[test]

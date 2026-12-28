@@ -74,7 +74,7 @@ impl Tabia {
                 c.set_note(side, &key, &text, now)?;
                 json(())
             }
-            Request::Drill { side, moves, mode } => json(c.drill(side, &moves, mode)?),
+            Request::Drill { side, moves, mode } => json(c.drill(side, &moves, mode, clock)?),
             Request::Review { side, mode } => {
                 json(c.review(&side.map_or(Side::BOTH.to_vec(), |s| vec![s]), mode, clock)?)
             }

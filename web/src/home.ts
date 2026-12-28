@@ -41,7 +41,7 @@ export function home(app: HTMLElement): View {
             <th scope="row"><a href="#/repertoire/${x.side}"><i class="disc ${x.side}"></i>${sideName(x.side)}</a></th>
             <td>${x.due}</td><td>${x.new_today}</td><td>${x.learned} / ${x.positions}</td>
             <td>${x.due + x.new_today ? `<a class="button" href="#/revision/${x.side}" aria-label="Réviser les ${sideName(x.side)}">Réviser</a>`
-              : x.positions ? `<a class="button" href="#/boucle/${x.side}" aria-label="S’entraîner en boucle avec les ${sideName(x.side)}">Boucle</a>` : ''}</td>
+              : x.positions ? `<a class="button" href="#/boucle/${x.side}" aria-label="Entraînement libre avec les ${sideName(x.side)}">Libre</a>` : ''}</td>
           </tr>`).join('')}
         </tbody>
       </table>

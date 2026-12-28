@@ -29,6 +29,20 @@ export async function countMissed() {
   localStorage.removeItem(PENDING);
 }
 
+/** Tours d'entraînement libre en cours, sur cet appareil. Le plus récent est en dernier. */
+const LOOPS = 'tabia.loops';
+const MAX_LOOPS = 20;
+interface SavedLoop { id: string; round: number; wins: [string, number][]; failed: string[] }
+
+function savedLoops(): SavedLoop[] {
+  try {
+    const list = JSON.parse(localStorage.getItem(LOOPS) ?? '[]');
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
 type Phase = 'wait' | 'ask' | 'wrong';
 
 /** Sans `loop`, révision du jour. Avec, boucle sur ce qui suit ces coups. */
@@ -45,6 +59,7 @@ export function training(app: HTMLElement, { side, loop }: { side?: Side; loop?:
   let feedbackFor = ''; // position dont la réponse vient d'être jouée
   let mistakes = 0;
   let round = 1;
+  let resumed = false; // tour repris, tant que rien n'a été joué
   let right = 0; // réussies au premier essai
   let tried = 0;
 
@@ -68,12 +83,58 @@ export function training(app: HTMLElement, { side, loop }: { side?: Side; loop?:
       if (!alive) return;
       cards = t.cards;
       all = t.lines;
-      queue = loop ? shuffle(all) : [...all];
+      if (loop) resume();
+      queue = loop ? loopQueue() : [...all];
       next();
     } catch (e) {
       if (alive) panel.innerHTML = `<h2>Entraînement impossible</h2><p>${esc(String((e as Error).message))}</p><a class="button" href="#/">Retour</a>`;
     }
   })();
+
+  const loopId = `${side}/${(loop ?? []).join(',')}`;
+
+  function resume() {
+    const saved = savedLoops().find((l) => l.id === loopId);
+    if (!saved) return;
+    round = saved.round;
+    // Le répertoire a pu changer depuis.
+    // Une position redevenue à revoir est redemandée, même si elle était faite.
+    for (const [key, n] of saved.wins) if (cards[key] && cards[key].kind !== 'due') wins.set(key, n);
+    for (const key of saved.failed) if (cards[key]) failed.add(key);
+    resumed = wins.size > 0;
+  }
+
+  function saveLoop() {
+    if (!loop) return;
+    const others = savedLoops().filter((l) => l.id !== loopId);
+    // Une nouvelle position ne l'est plus au retour : on retient qu'elle est encore à répéter.
+    const again = [...wins.keys()].filter((k) => cards[k].kind === 'new');
+    const now: SavedLoop = { id: loopId, round, wins: [...wins], failed: [...new Set([...failed, ...again])] };
+    localStorage.setItem(LOOPS, JSON.stringify([...others, now].slice(-MAX_LOOPS)));
+  }
+
+  /** Oublie le tour en cours et repart du premier. */
+  function restart() {
+    round = 1;
+    wins.clear();
+    failed.clear();
+    resumed = false;
+    saveLoop();
+    queue = loopQueue();
+    next();
+  }
+
+  /** À revoir, puis nouvelles dans l'ordre du répertoire, puis le reste mélangé. */
+  function loopQueue() {
+    const rank = (l: TrainLine) => {
+      const kinds = mine(l).map((k) => cards[k].kind);
+      return kinds.includes('due') ? 0 : kinds.includes('new') ? 1 : 2;
+    };
+    return [0, 1, 2].flatMap((r) => {
+      const group = all.filter((l) => rank(l) === r);
+      return r === 1 ? group : shuffle(group);
+    });
+  }
 
   function shuffle<T>(list: T[]) {
     const out = [...list];
@@ -91,7 +152,7 @@ export function training(app: HTMLElement, { side, loop }: { side?: Side; loop?:
 
   function goal(key: string) {
     if (failed.has(key)) return ENOUGH;
-    if (loop) return 1;
+    if (loop) return cards[key].kind === 'new' ? ENOUGH : 1;
     return { new: ENOUGH, due: 1, known: 0, locked: 0 }[cards[key].kind];
   }
 
@@ -115,9 +176,12 @@ export function training(app: HTMLElement, { side, loop }: { side?: Side; loop?:
       if (!loop || !all.length) return finish();
       // Nouveau tour : on oublie les réussites, pas les réglages.
       round++;
+      for (const key of seen) cards[key].kind = 'known';
       wins.clear();
       failed.clear();
-      queue = shuffle(all);
+      resumed = false;
+      saveLoop();
+      queue = loopQueue();
       return next();
     }
     if (!unfinished(l)) return next();
@@ -184,12 +248,14 @@ export function training(app: HTMLElement, { side, loop }: { side?: Side; loop?:
         tried++;
         right++;
         // La première réponse fixe la prochaine date. Un coup déjà su n'est pas renoté.
-        if (!loop && (card.kind === 'new' || card.kind === 'due')) {
+        if (card.kind === 'new' || card.kind === 'due') {
           api.answer({ side: line.side, key, version: card.version, played }, 3).then((v) => v !== null && (card.version = v), report);
         }
       }
       seen.add(key);
       wins.set(key, won(key) + 1);
+      resumed = false;
+      saveLoop();
       feedback = `<p class="good">${moveText(ok.san)}, juste.${uci === planned ? '' : ` Ici, la ligne continue avec ${moveText(san)}.`}</p>
         ${card.note ? `<p class="note">${esc(card.note)}</p>` : ''}`;
     } else return;
@@ -208,7 +274,7 @@ export function training(app: HTMLElement, { side, loop }: { side?: Side; loop?:
   function reveal() {
     const { key } = line.steps[ply];
     phase = 'wrong';
-    if (!loop && !counted.has(key)) {
+    if (!counted.has(key)) {
       const miss: Answered = { side: line.side, key, version: cards[key].version, played };
       localStorage.setItem(PENDING, JSON.stringify(miss));
     }
@@ -234,6 +300,8 @@ export function training(app: HTMLElement, { side, loop }: { side?: Side; loop?:
     failed.add(key);
     counted.add(key);
     wins.set(key, 0);
+    resumed = false;
+    saveLoop();
     countMissed().catch(report);
   }
 
@@ -254,8 +322,7 @@ export function training(app: HTMLElement, { side, loop }: { side?: Side; loop?:
   function render() {
     const { key } = line.steps[ply];
     const card = cards[key];
-    const tag = failed.has(key) ? 'À refaire' : loop ? `Tour ${round}`
-      : { new: 'Nouvelle', due: 'À revoir', known: 'Déjà sue', locked: '' }[card.kind];
+    const tag = failed.has(key) ? 'À refaire' : { new: 'Nouvelle', due: 'À revoir', known: loop ? `Tour ${round}` : 'Déjà sue', locked: '' }[card.kind];
     const body = phase === 'wrong'
       ? `<h2 class="bad">${played ? 'Raté' : 'Voici ton coup'}</h2>
         <p>Joue <strong>${card.answers.map((a) => moveText(a.san)).join(' ou ')}</strong> pour continuer.</p>
@@ -264,15 +331,16 @@ export function training(app: HTMLElement, { side, loop }: { side?: Side; loop?:
         <p><a href="${link(line, ply)}">Ouvrir dans le répertoire</a></p>`
       : `${phase === 'ask' ? '<h2>À toi de jouer</h2>' : `<h2 class="good">${feedback ? 'Juste' : 'On continue'}</h2>`}
         <div class="row"><button data-do="reveal" ${phase === 'ask' ? '' : 'disabled'}>Je ne sais pas</button></div>
-        <div class="feedback">${feedback}</div>`;
+        <div class="feedback">${resumed
+          ? '<p>Tu reprends là où tu t’étais arrêté.</p><button data-do="restart">Recommencer à zéro</button>' : feedback}</div>`;
     panel.innerHTML = `
-      <div class="session"><p class="muted">${tag}, encore ${plural(left(), 'position')}</p>
+      <div class="session"><p class="muted">${loop ? '<strong>Entraînement libre</strong><br>' : ''}${tag}, encore ${plural(left(), 'position')}</p>
         ${loop ? '<a class="button" href="#/">Arrêter</a>' : ''}</div>
       ${body}
       <p class="line">${text(line, ply)}</p>`;
-    const act = panel.querySelector<HTMLElement>('[data-do]');
-    if (act) act.onclick = () => {
-      if (act.dataset.do === 'slip') {
+    for (const act of panel.querySelectorAll<HTMLElement>('[data-do]')) act.onclick = () => {
+      if (act.dataset.do === 'restart') restart();
+      else if (act.dataset.do === 'slip') {
         localStorage.removeItem(PENDING);
         ask();
       } else if (phase === 'ask') reveal();
@@ -282,7 +350,7 @@ export function training(app: HTMLElement, { side, loop }: { side?: Side; loop?:
   function finish() {
     soon(0);
     app.className = 'home';
-    const again = `<a class="button" href="#/boucle/${side ?? line?.side ?? 'white'}">S’entraîner en boucle</a>`;
+    const again = `<a class="button" href="#/boucle/${side ?? line?.side ?? 'white'}">Entraînement libre</a>`;
     const back = '<a class="button primary" href="#/">Retour à l’accueil</a>';
     app.innerHTML = loop
       ? `<h1>Rien à répéter ici</h1><p>Aucun de tes coups n’est enregistré après cette position.</p>${back}`
@@ -299,7 +367,8 @@ export function training(app: HTMLElement, { side, loop }: { side?: Side; loop?:
   return {
     leave: () => {
       alive = false;
-      if (!loop) countMissed().catch(report);
+      countMissed().catch(report);
+      if (loop) soon(0);
     },
   };
 }

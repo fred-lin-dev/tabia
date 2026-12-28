@@ -63,7 +63,7 @@ légère de [Stockfish.js](https://github.com/nmrugg/stockfish.js), reprise dans
 - Une position nouvelle ou ratée doit être réussie deux fois dans la séance.
   La première réponse fixe la prochaine date ; une faute la ramène à demain.
 - Un coup déjà réussi deux fois dans la séance se joue tout seul.
-- **En boucle** répète tout ce qui suit une position, sans toucher au planning.
+- **L’entraînement libre** répète en boucle tout ce qui suit une position, sans limite de nouvelles positions. Les réponses comptent comme en révision. Un tour interrompu reprend où il en était, sur le même appareil.
 - La journée commence à 4 h, comme dans Anki.
 - Supprimer un coup supprime aussi la suite, sauf ce qu'une autre ligne atteint.
 

@@ -211,3 +211,7 @@ select {
 
 .session { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: .75rem; }
 .session p { margin: 0; }
+.feedback button { margin-bottom: .75rem; }
+
+/* Cachée, la pièce fantôme garde son ancienne place et ferait déborder une fenêtre rétrécie. */
+piece.ghost[style*='visibility: hidden'] { transform: none !important; }
