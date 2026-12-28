@@ -309,6 +309,22 @@ pub struct Gaps {
     /// Positions sans statistiques, avec la part de tes parties qui y passent.
     #[serde(skip)]
     unknown: HashMap<String, f64>,
+    /// Part de tes parties qui passent par chaque position, trous compris.
+    #[serde(skip)]
+    odds: HashMap<String, f64>,
+}
+
+/// À quelle fréquence tu arriveras au bout d'une ligne.
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Odds {
+    /// Il faut d'abord les statistiques de cette position.
+    Need(String),
+    /// Trop peu de parties pour le dire.
+    Unknown,
+    /// `crossed` : le coup qui fait passer sous le seuil, si la ligne y est.
+    /// Au-delà, `chance` peut n'être qu'un maximum : `at_most`.
+    Known { chance: f64, at_most: bool, crossed: Option<usize> },
 }
 
 /// Où aller ensuite, depuis une ligne du répertoire.
@@ -916,10 +932,47 @@ impl Core {
                 }
             }
         }
+        let mut odds: HashMap<String, f64> = reach.iter().map(|(k, p)| (k.to_string(), *p)).collect();
+        odds.extend(found.values().map(|g| (g.key.clone(), g.chance)));
         let mut gaps: Vec<Gap> = found.into_values().filter(|g| g.chance >= min).collect();
         gaps.sort_by(|a, b| b.chance.total_cmp(&a.chance).then_with(|| a.path.cmp(&b.path)));
         let next = most_likely(&unknown, |_| true).map(|(k, _)| k.clone());
-        Gaps { gaps, next, explored, unknown }
+        Gaps { gaps, next, explored, unknown, odds }
+    }
+
+    /// Fréquence d'une ligne, enregistrée ou non. Passé le seuil d'une partie
+    /// sur `one_in`, on ne demande plus de statistiques.
+    pub fn odds(&self, side: Side, moves: &[String], one_in: u32) -> Result<Odds> {
+        let min = 1.0 / f64::from(one_in.max(1));
+        let known = self.gaps(side, one_in).odds;
+        let graph = self.graph(side);
+        let (mut chance, mut at_most, mut crossed) = (Some(1.0), false, None);
+        for (i, m) in replay_line(moves)?.1.into_iter().enumerate() {
+            if chess::turn_of(&m.from_key) == side {
+                // Tes coups se partagent les parties ; un nouveau s'ajoute aux autres.
+                let saved = graph.moves(&m.from_key);
+                let new = usize::from(!saved.iter().any(|e| e.uci == m.uci));
+                chance = chance.map(|p| p / (saved.len() + new) as f64);
+            } else {
+                match self.replies.get(&m.from_key) {
+                    None if crossed.is_some() => at_most = true,
+                    None if chance.is_some() => return Ok(Odds::Need(m.from_key)),
+                    Some(r) if !r.is_empty() => {
+                        let share = r.iter().find(|r| r.uci == m.uci).map_or(0.0, |r| r.share);
+                        chance = chance.map(|p| p * share);
+                    }
+                    _ if crossed.is_some() => at_most = true,
+                    _ => chance = None,
+                }
+            }
+            // D'autres ordres de coups peuvent mener ici : le total compte.
+            let all = known.get(&m.to_key).copied();
+            if all.is_some() && all >= chance {
+                (chance, at_most) = (all, false);
+            }
+            crossed = chance.filter(|p| *p < min).and(crossed.or(Some(i)));
+        }
+        Ok(chance.map_or(Odds::Unknown, |chance| Odds::Known { chance, at_most, crossed }))
     }
 
     /// Le trou le plus fréquent sous la position courante, sinon sous la
@@ -1594,6 +1647,40 @@ mod tests {
             [("d4 Nf6".into(), 400), ("d4 d5 c4 c6".into(), 150), ("d4 f5".into(), 60)]
         );
         assert_eq!((g.next, g.explored), (None, 3));
+    }
+
+    #[test]
+    fn a_line_tells_when_it_becomes_rare() {
+        let mut s = Core::default();
+        add(&mut s, Side::White, "d2d4 d7d5 c2c4 e7e6 b1c3");
+        let odds = |s: &Core, line: &str| match s.odds(Side::White, &uci(line), 20).unwrap() {
+            Odds::Known { chance, at_most, crossed } => {
+                format!("{}{:.0} {crossed:?}", if at_most { "<" } else { "" }, chance * 1000.0)
+            }
+            Odds::Need(k) => k,
+            Odds::Unknown => "?".into(),
+        };
+        let key = |s: &Core, line: &str| s.line(Side::White, &uci(line)).unwrap().key;
+        assert_eq!(odds(&s, "d2d4"), "1000 None");
+        assert_eq!(odds(&s, "d2d4 d7d5"), key(&s, "d2d4"));
+        stats(&mut s, "d2d4", 1000, &[("d7d5", 500), ("g8f6", 400), ("f7f5", 40), ("e7e6", 60)]);
+        assert_eq!(odds(&s, "d2d4 d7d5 c2c4"), "500 None");
+        // Sous 1 sur 20 : le coup est signalé, et la suite ne demande plus rien.
+        assert_eq!(odds(&s, "d2d4 f7f5"), "40 Some(1)");
+        assert_eq!(odds(&s, "d2d4 f7f5 g2g3"), "40 Some(1)");
+        assert_eq!(odds(&s, "d2d4 f7f5 g2g3 g8f6"), "<40 Some(1)");
+        // Un coup jamais vu.
+        assert_eq!(odds(&s, "d2d4 h7h5"), "0 Some(1)");
+        // Un deuxième coup à toi, pas encore enregistré, partage les parties.
+        assert_eq!(odds(&s, "d2d4 d7d5 g1f3"), "250 None");
+        // Position trop peu jouée pour conclure.
+        stats(&mut s, "d2d4 g8f6 a2a3", 10, &[("e7e6", 10)]);
+        assert_eq!(odds(&s, "d2d4 g8f6 a2a3 e7e6"), "?");
+        // Par transposition, la position est plus fréquente que cette seule ligne.
+        stats(&mut s, "d2d4 d7d5 c2c4", 1000, &[("e7e6", 600)]);
+        stats(&mut s, "d2d4 e7e6 c2c4", 1000, &[("d7d5", 500)]);
+        assert_eq!(odds(&s, "d2d4 e7e6 c2c4 d7d5"), "300 None");
+        assert_eq!(odds(&s, "d2d4 e7e6 c2c4 d7d5 b1c3"), "300 None");
     }
 
     #[test]

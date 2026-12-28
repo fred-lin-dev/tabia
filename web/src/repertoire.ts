@@ -1,6 +1,6 @@
 import { api, type Line, type Side } from './api';
 import { engineBlock } from './engineview';
-import { nextGap } from './gaps';
+import { nextGap, rarity } from './gaps';
 import { login, LoginNeeded } from './lichess';
 import type { View } from './main';
 import { $, Board, esc, moveNumber, moveText, plural, report, sideName, squares, toast, toDests } from './ui';
@@ -211,6 +211,7 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
     content.querySelectorAll<HTMLElement>('[data-uci]').forEach((b) => (b.onclick = () => go([...moves, b.dataset.uci!])));
     content.querySelectorAll<HTMLElement>('[data-del]').forEach((b) => (b.onclick = () => remove(l, b.dataset.del!)));
     showPick();
+    showRarity(l);
     const save = content.querySelector<HTMLElement>('.save');
     if (save) save.onclick = saveLine;
     const note = content.querySelector('textarea');
@@ -218,6 +219,19 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
       const forSide = side;
       note.onchange = () => api.setNote(forSide, l.key, note.value).then(() => toast('Note enregistrée.'), report);
     }
+  }
+
+  /** Prévient quand la ligne devient trop rare pour valoir la peine d'être préparée. */
+  async function showRarity(l: Line) {
+    const current = () => alive && line === l;
+    const r = await rarity(side, l.nodes.map((n) => n.uci), current).catch(() => null);
+    if (!r || !current()) return;
+    if (!l.transposes) $('h2', content).insertAdjacentHTML('beforeend', '<span class="badge rare">Rare</span>');
+    const p = document.createElement('p');
+    p.className = 'rarity';
+    p.innerHTML = `Seuil de 1 partie sur ${r.oneIn} passé avec <strong>${Math.floor(r.ply / 2) + 1}${r.ply % 2 ? '...' : '.'} ${moveText(l.nodes[r.ply].san)}</strong>. Cette position arrive dans ${r.often} : tu peux t’arrêter ici.`;
+    // Sous le bouton d'enregistrement, pour ne pas le déplacer.
+    content.insertBefore(p, content.querySelector('.note-edit'));
   }
 
   /** Tes coups enregistrés, plus le meilleur de Stockfish en jaune. */

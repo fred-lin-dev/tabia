@@ -9,6 +9,7 @@
   --on-accent: light-dark(#ffffff, #10202b);
   --good: light-dark(#24694b, #74c8a0);
   --bad: light-dark(#a3352e, #f0958d);
+  --rare: light-dark(#85560a, #e2b65c);
   /* Toutes les tailles sont en rem : agrandir ce seul nombre agrandit l'interface.
      Il suit la fenêtre sur les écrans très définis, sans descendre sous le
      réglage du navigateur. */
@@ -215,3 +216,5 @@ select {
 
 /* Cachée, la pièce fantôme garde son ancienne place et ferait déborder une fenêtre rétrécie. */
 piece.ghost[style*='visibility: hidden'] { transform: none !important; }
+
+.badge.rare { background: var(--rare); }

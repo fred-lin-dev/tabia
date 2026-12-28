@@ -17,6 +17,49 @@ function settings() {
 
 const wait = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
 
+/** Niveau dont les statistiques sont dans le cœur. */
+let loaded = '';
+
+async function loadStats(level: string, current: () => boolean) {
+  const known = await cachedStats(level).catch(() => []);
+  if (!current()) return false;
+  api.addPositionStats(known, true);
+  loaded = level;
+  return true;
+}
+
+/** Après un refus de Lichess, on n'insiste pas avant cette heure. */
+let quietUntil = 0;
+
+/**
+ * Dit si une ligne passe sous le seuil de la page Trous, et à quel coup.
+ * Discret : sans statistiques, on ne dit rien.
+ */
+export async function rarity(side: Side, moves: string[], current: () => boolean) {
+  const { level, oneIn } = settings();
+  if (loaded !== level && !(await loadStats(level, current))) return null;
+  for (;;) {
+    const o = api.odds(side, moves, oneIn);
+    if (o === 'unknown') return null;
+    if ('known' in o) {
+      const { chance, at_most, crossed } = o.known;
+      return crossed === null ? null : { ply: crossed, oneIn, often: at_most && chance >= 0.001 ? `au plus ${often(chance)}` : often(chance) };
+    }
+    if (!connected() || Date.now() < quietUntil) return null;
+    await wait(200); // ne demande rien pour une position seulement traversée
+    if (!current()) return null;
+    try {
+      const s = await fetchStats(level, o.need);
+      if (loaded !== level) return null;
+      api.addPositionStats([s], false);
+    } catch {
+      quietUntil = Date.now() + 61_000;
+      return null;
+    }
+    if (!current()) return null;
+  }
+}
+
 /** Trous déjà proposés par « Trou suivant » : ils ne reviennent qu'une fois le tour fini. */
 const passed = new Set<string>();
 
@@ -26,7 +69,7 @@ const passed = new Set<string>();
  */
 export async function nextGap(side: Side, moves: string[], say: (text: string) => void, current: () => boolean) {
   const { level, oneIn } = settings();
-  api.addPositionStats(await cachedStats(level).catch(() => []), true);
+  if (!(await loadStats(level, current))) return null;
   let offline = false;
   let problem: Error | null = null;
   while (current()) {
@@ -99,9 +142,7 @@ export function gaps(app: HTMLElement, side: Side): View {
     const current = () => alive && mine === run;
     shown = PAGE;
     try {
-      const known = await cachedStats(level).catch(() => []);
-      if (!current()) return;
-      api.addPositionStats(known, true);
+      if (!(await loadStats(level, current))) return;
       // Une seule requête à la fois, comme Lichess le demande.
       for (;;) {
         const g = api.gaps(side, oneIn);
@@ -173,5 +214,6 @@ export function gaps(app: HTMLElement, side: Side): View {
 
 /** « 1 partie sur 8 », ou un pourcentage quand c'est plus parlant. */
 function often(p: number) {
+  if (p < 0.001) return 'moins de 1 partie sur 1000';
   return p > 0.4 ? `${Math.round(p * 100)} % des parties` : `1 partie sur ${Math.round(1 / p)}`;
 }

@@ -75,6 +75,8 @@ export interface Gaps {
 
 export type NextGap = 'nothing' | { need: string } | { found: { path: string[]; key: string; chance: number } };
 
+export type Odds = 'unknown' | { need: string } | { known: { chance: number; at_most: boolean; crossed: number | null } };
+
 export interface PositionStats {
   key: string;
   total: number;
@@ -162,6 +164,7 @@ export const api = {
   gaps: (side: Side, one_in: number) => call<Gaps>({ do: 'gaps', side, one_in }),
   nextGap: (side: Side, moves: string[], one_in: number, skip: string[], offline: boolean) =>
     call<NextGap>({ do: 'next_gap', side, moves, one_in, skip, offline }),
+  odds: (side: Side, moves: string[], one_in: number) => call<Odds>({ do: 'odds', side, moves, one_in }),
   sans: (key: string, moves: string[]) => call<string[]>({ do: 'sans', key, moves }),
   export: async (side: Side) => call<string>({ do: 'export', side }),
 };

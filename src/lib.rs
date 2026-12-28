@@ -31,6 +31,7 @@ enum Request {
     AddPositionStats { stats: Vec<PositionStats>, reset: bool },
     Gaps { side: Side, one_in: u32 },
     NextGap { side: Side, moves: Vec<String>, one_in: u32, skip: Vec<String>, offline: bool },
+    Odds { side: Side, moves: Vec<String>, one_in: u32 },
     Files,
     TakeDirty,
     Merge { files: Vec<(String, String)> },
@@ -92,6 +93,7 @@ impl Tabia {
             Request::NextGap { side, moves, one_in, skip, offline } => {
                 json(c.next_gap(side, &moves, one_in, &skip, offline)?)
             }
+            Request::Odds { side, moves, one_in } => json(c.odds(side, &moves, one_in)?),
             Request::Files => json(c.files()?),
             Request::TakeDirty => json(c.take_dirty()?),
             Request::Merge { files } => json(c.merge(&files)?),

@@ -78,7 +78,16 @@ export const LEVELS = [
   { id: 'masters', name: 'Parties de maîtres', ratings: '' },
 ];
 
-export async function fetchStats(level: string, key: string): Promise<PositionStats> {
+let last: Promise<unknown> = Promise.resolve();
+
+/** Une seule requête à la fois, comme Lichess le demande. */
+export function fetchStats(level: string, key: string): Promise<PositionStats> {
+  const mine = last.then(() => request(level, key));
+  last = mine.catch(() => {});
+  return mine;
+}
+
+async function request(level: string, key: string): Promise<PositionStats> {
   const l = LEVELS.find((x) => x.id === level)!;
   const q = new URLSearchParams({ fen: `${key} 0 1`, moves: '30', topGames: '0' });
   if (l.ratings) {

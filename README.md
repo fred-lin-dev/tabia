@@ -46,6 +46,9 @@ Dans le répertoire, **Trou suivant** mène au trou le plus fréquent de la bran
 ouverte, puis remonte vers les branches voisines. Il suit les réglages de la
 page Trous.
 
+Une étiquette **Rare** apparaît quand la ligne ouverte passe sous la fréquence
+choisie dans la page Trous, avec le coup qui l'a fait passer dessous.
+
 ## Stockfish
 
 Dans le répertoire, le bouton **Stockfish** affiche les trois meilleurs coups de
