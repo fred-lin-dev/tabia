@@ -85,6 +85,16 @@ export class Board {
   }
 }
 
+/** Pastille ✓ ou ✗ dans le coin d'une case, là où se porte le regard. */
+export const mark = (uci: string, good: boolean) => ({
+  orig: squares(uci)[1],
+  customSvg: {
+    center: 'orig' as const,
+    html: `<g class="mark"><circle cx="78" cy="22" r="21" fill="${good ? '#2e9e5b' : '#d33a3a'}" stroke="#fff" stroke-width="3"/>
+      <path d="${good ? 'M68 23l7 7 13-15' : 'M70 14l16 16M86 14l-16 16'}" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></g>`,
+  },
+});
+
 const brush = (key: string, color: string) => ({ key, color, opacity: 0.85, lineWidth: 10 });
 const brushes = {
   green: brush('g', '#2f7d5b'),

@@ -2,7 +2,7 @@
 import { api, type Answered, type Mode, type Side, type TrainCard, type TrainLine } from './api';
 import type { View } from './main';
 import { soon } from './sync';
-import { $, Board, esc, moveNumber, moveText, plural, report, squares, toDests } from './ui';
+import { $, Board, esc, mark, moveNumber, moveText, plural, report, squares, toDests } from './ui';
 
 const MODE = 'tabia.mode';
 export const mode = (): Mode => (localStorage.getItem(MODE) === 'positions' ? 'positions' : 'lines');
@@ -10,6 +10,8 @@ export const setMode = (m: Mode) => localStorage.setItem(MODE, m);
 
 /** Réussites demandées pour une position nouvelle ou ratée. */
 const ENOUGH = 2;
+/** Temps pour voir ✓ ou ✗ sur l'échiquier avant la suite. */
+const SHOW_MS = 650;
 /** Combien de lignes passent avant qu'une ligne à refaire revienne. */
 const COMEBACK = 2;
 
@@ -40,6 +42,8 @@ export function training(app: HTMLElement, { side, loop }: { side?: Side; loop?:
   let phase: Phase = 'wait';
   let played = '';
   let feedback = '';
+  let feedbackFor = ''; // position dont la réponse vient d'être jouée
+  let mistakes = 0;
   let round = 1;
   let right = 0; // réussies au premier essai
   let tried = 0;
@@ -155,11 +159,14 @@ export function training(app: HTMLElement, { side, loop }: { side?: Side; loop?:
     phase = 'wait';
     const s = line.steps[ply++];
     place(s.to_key, s.uci);
+    const own = turn(s.key) === line.side && feedbackFor === s.key;
+    feedbackFor = '';
+    if (own) board.set({ drawable: { autoShapes: [mark(s.uci, true)] } });
     if (ply >= line.steps.length || !unfinished(line, ply)) {
       if (unfinished(line)) queue.splice(Math.min(COMEBACK, queue.length), 0, line);
-      return later(700, next);
+      return later(own ? SHOW_MS + 200 : SHOW_MS, next);
     }
-    later(400, asked(line, ply) ? ask : forward);
+    later(own ? SHOW_MS : 250, asked(line, ply) ? ask : forward);
   }
 
   function answer(uci: string) {
@@ -167,7 +174,7 @@ export function training(app: HTMLElement, { side, loop }: { side?: Side; loop?:
     const card = cards[key];
     const ok = card.answers.find((a) => a.uci === uci);
     if (phase === 'wrong') {
-      if (!ok) return showSolution();
+      if (!ok) return showMistake(uci);
       commit(key);
       feedback = '';
     } else if (phase === 'ask') {
@@ -188,9 +195,13 @@ export function training(app: HTMLElement, { side, loop }: { side?: Side; loop?:
     } else return;
     phase = 'wait';
     render();
-    if (uci === planned) return forward();
+    if (uci === planned) {
+      feedbackFor = key;
+      return forward();
+    }
     // Un autre coup de mon répertoire : on le montre, puis on reprend la ligne.
     place(ok.key, uci);
+    board.set({ drawable: { autoShapes: [mark(uci, true)] } });
     later(1200, forward);
   }
 
@@ -201,8 +212,18 @@ export function training(app: HTMLElement, { side, loop }: { side?: Side; loop?:
       const miss: Answered = { side: line.side, key, version: cards[key].version, played };
       localStorage.setItem(PENDING, JSON.stringify(miss));
     }
-    showSolution();
+    if (played) showMistake(played);
+    else showSolution();
     render();
+  }
+
+  /** Laisse voir le mauvais coup avec une croix, puis montre la solution. */
+  function showMistake(uci: string) {
+    const { key } = line.steps[ply];
+    const attempt = ++mistakes;
+    board.set({ movable: { color: undefined }, drawable: { autoShapes: [mark(uci, false)] } });
+    // « Erreur de manipulation » a pu relancer la question entre-temps.
+    later(SHOW_MS, () => phase === 'wrong' && attempt === mistakes && line.steps[ply]?.key === key && showSolution());
   }
 
   /** La faute n'est plus annulable : la position est à refaire dans la séance. */
