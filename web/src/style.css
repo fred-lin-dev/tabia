@@ -208,3 +208,6 @@ select {
 .mark { transform-origin: 78px 22px; animation: pop .18s ease-out; }
 @keyframes pop { from { transform: scale(.3); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .mark { animation: none; } }
+
+.session { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: .75rem; }
+.session p { margin: 0; }

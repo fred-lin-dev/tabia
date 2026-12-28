@@ -254,7 +254,7 @@ export function training(app: HTMLElement, { side, loop }: { side?: Side; loop?:
   function render() {
     const { key } = line.steps[ply];
     const card = cards[key];
-    const tag = failed.has(key) ? 'À refaire' : loop ? `En boucle, tour ${round}`
+    const tag = failed.has(key) ? 'À refaire' : loop ? `Tour ${round}`
       : { new: 'Nouvelle', due: 'À revoir', known: 'Déjà sue', locked: '' }[card.kind];
     const body = phase === 'wrong'
       ? `<h2 class="bad">${played ? 'Raté' : 'Voici ton coup'}</h2>
@@ -266,10 +266,10 @@ export function training(app: HTMLElement, { side, loop }: { side?: Side; loop?:
         <div class="row"><button data-do="reveal" ${phase === 'ask' ? '' : 'disabled'}>Je ne sais pas</button></div>
         <div class="feedback">${feedback}</div>`;
     panel.innerHTML = `
-      <p class="muted">${tag}, encore ${plural(left(), 'position')}</p>
+      <div class="session"><p class="muted">${tag}, encore ${plural(left(), 'position')}</p>
+        ${loop ? '<a class="button" href="#/">Arrêter</a>' : ''}</div>
       ${body}
-      <p class="line">${text(line, ply)}</p>
-      ${loop ? '<p><a href="#/">Arrêter</a></p>' : ''}`;
+      <p class="line">${text(line, ply)}</p>`;
     const act = panel.querySelector<HTMLElement>('[data-do]');
     if (act) act.onclick = () => {
       if (act.dataset.do === 'slip') {
