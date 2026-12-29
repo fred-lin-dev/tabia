@@ -126,10 +126,11 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
   let pickAt = '';
   const picking = () => pickAt === place() && line !== null && pick < line.moves.length;
 
-  function choose(i: number) {
+  /** `follow` : garder le coup visible dans la liste. Jamais à l'ouverture, qui ferait sortir l'échiquier de l'écran. */
+  function choose(i: number, follow = false) {
     pick = i;
     showPick();
-    content.querySelector('.choices [aria-current]')?.scrollIntoView({ block: 'nearest' });
+    if (follow) content.querySelector('.choices [aria-current]')?.scrollIntoView({ block: 'nearest' });
   }
 
   function stopPicking() {
@@ -350,8 +351,8 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
       if (picking()) {
         const n = line!.moves.length;
         const act = {
-          ArrowDown: () => choose((pick + 1) % n),
-          ArrowUp: () => choose((pick + n - 1) % n),
+          ArrowDown: () => choose((pick + 1) % n, true),
+          ArrowUp: () => choose((pick + n - 1) % n, true),
           Enter: () => step('next'),
           Escape: stopPicking,
         }[e.key];
