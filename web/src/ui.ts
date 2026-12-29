@@ -101,4 +101,5 @@ const brushes = {
   red: brush('r', '#b5413a'),
   blue: brush('b', '#2b5876'),
   yellow: brush('y', '#b98a1d'),
+  hover: { ...brush('h', '#d6336c'), opacity: 1, lineWidth: 12 },
 };

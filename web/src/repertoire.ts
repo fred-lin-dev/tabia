@@ -209,6 +209,11 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
 
     content.querySelectorAll<HTMLElement>('[data-ply]').forEach((b) => (b.onclick = () => go(moves.slice(0, Number(b.dataset.ply)))));
     content.querySelectorAll<HTMLElement>('[data-uci]').forEach((b) => (b.onclick = () => go([...moves, b.dataset.uci!])));
+    hovered = '';
+    content.querySelectorAll<HTMLElement>('.choices li').forEach((li, i) => {
+      li.onpointerenter = (e) => e.pointerType === 'mouse' && hover(l.moves[i].uci);
+      li.onpointerleave = () => hovered && hover('');
+    });
     content.querySelectorAll<HTMLElement>('[data-del]').forEach((b) => (b.onclick = () => remove(l, b.dataset.del!)));
     showPick();
     showRarity(l);
@@ -234,12 +239,21 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
     content.insertBefore(p, content.querySelector('.note-edit'));
   }
 
+  let hovered = ''; // coup de la liste sous la souris
+  function hover(uci: string) {
+    hovered = uci;
+    if (line) drawArrows(line);
+  }
+
   /** Tes coups enregistrés, plus le meilleur de Stockfish en jaune. */
   function drawArrows(l: Line) {
     const arrow = (uci: string, brush: string) => ({ orig: squares(uci)[0], dest: squares(uci)[1], brush });
-    // Pendant un choix au clavier, seulement le coup sélectionné.
-    const shown = picking() ? [l.moves[pick]] : l.moves;
-    const saved = shown.map((m) => arrow(m.uci, l.turn === side ? 'green' : 'blue'));
+    // Pendant un choix au clavier, seulement le coup sélectionné et celui survolé.
+    const shown = picking() ? l.moves.filter((m, i) => i === pick || m.uci === hovered) : l.moves;
+    // Le coup survolé en dernier, pour passer au-dessus des autres flèches.
+    const saved = [...shown]
+      .sort((a, b) => Number(a.uci === hovered) - Number(b.uci === hovered))
+      .map((m) => arrow(m.uci, m.uci === hovered ? 'hover' : l.turn === side ? 'green' : 'blue'));
     const extra = best && !l.moves.some((m) => m.uci === best) ? [arrow(best, 'yellow')] : [];
     board.set({ drawable: { autoShapes: [...extra, ...saved] } });
   }
