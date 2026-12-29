@@ -1,6 +1,6 @@
 import { api, type Line } from './api';
 import { analyse, LINES, stop, type Analysis, type Suggestion } from './engine';
-import { $, moveNumber, moveText } from './ui';
+import { moveNumber, moveText } from './ui';
 
 const ON = 'tabia.engine';
 
@@ -11,23 +11,17 @@ function score(s: Suggestion['score']) {
 }
 
 /**
- * Bloc Stockfish. Sa hauteur ne dépend que du bouton, jamais des résultats :
- * ce qui est en dessous garde sa place d'un coup à l'autre.
+ * Lignes de Stockfish ; la page place elle-même le bouton et l'état.
+ * La hauteur ne dépend que du bouton, jamais des résultats : ce qui est en
+ * dessous garde sa place d'un coup à l'autre.
  */
-export function engineBlock(root: HTMLElement, play: (uci: string) => void, best: (uci: string | null) => void) {
+export function engineBlock(rows: HTMLElement, toggle: HTMLElement, info: HTMLElement, play: (uci: string) => void, best: (uci: string | null) => void) {
   let on = localStorage.getItem(ON) === '1';
   let line: Line | null = null;
   let shown = ''; // position en cours d'analyse
   let timer = 0;
   let latest: Analysis | null = null;
 
-  root.className = 'engine';
-  root.innerHTML = `
-    <div class="engine-head"><button aria-pressed="false">Stockfish</button><span class="muted"></span></div>
-    <div class="engine-lines"></div>`;
-  const toggle = $('button', root);
-  const info = $('span', root);
-  const rows = $('.engine-lines', root);
   toggle.onclick = () => {
     on = !on;
     localStorage.setItem(ON, on ? '1' : '0');
@@ -39,7 +33,7 @@ export function engineBlock(root: HTMLElement, play: (uci: string) => void, best
     rows.hidden = !on;
     if (!on || !line) {
       reset();
-      info.textContent = on ? '' : 'Désactivé';
+      info.textContent = '';
       return;
     }
     if (shown === line.key) return;

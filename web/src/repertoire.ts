@@ -20,14 +20,12 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
         <button data-go="start" aria-label="Début de la ligne">⏮</button>
         <button data-go="back" aria-label="Coup précédent">◀</button>
         <button data-go="next" aria-label="Coup suivant">▶</button>
+        <button data-do="side"></button>
       </div>
     </div>
     <section class="panel">
-      <div class="row sides">
-        <a class="button" data-side="white" href="#/repertoire/white"><i class="disc white"></i>Blancs</a>
-        <a class="button" data-side="black" href="#/repertoire/black"><i class="disc black"></i>Noirs</a>
-      </div>
-      <div class="next-gap"><button></button><span class="muted" role="status"></span></div>
+      <div class="tools"><button data-do="gap"></button><button data-do="engine">Stockfish</button></div>
+      <div class="infos muted"><span class="gap-info" role="status"></span><span class="engine-info"></span></div>
       <div class="engine"></div>
       <div class="content"></div>
       <div class="row files"><button data-do="loop">S’entraîner d’ici</button><button data-do="import">Importer un PGN</button><button data-do="export">Exporter</button></div>
@@ -37,11 +35,14 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
   const content = $('.content', app);
   board.onMove = (uci) => go([...moves, uci]);
   let best: string | null = null;
-  const engine = engineBlock($('.engine', app), (uci) => go([...moves, uci]), (uci) => {
+  const engine = engineBlock($('.engine', app), $('[data-do=engine]', app), $('.engine-info', app), (uci) => go([...moves, uci]), (uci) => {
     best = uci;
     if (line) drawArrows(line);
   });
   app.querySelectorAll<HTMLElement>('[data-go]').forEach((b) => (b.onclick = () => step(b.dataset.go!)));
+  // Changer de couleur garde la position ouverte.
+  const sideButton = $('[data-do=side]', app);
+  sideButton.onclick = () => (location.hash = `#/repertoire/${side === 'white' ? 'black' : 'white'}/${moves.join(',')}`);
   $('[data-do=loop]', app).onclick = () => (location.hash = `#/boucle/${side}/${moves.join(',')}`);
   $('[data-do=import]', app).onclick = openImport;
   $('[data-do=export]', app).onclick = async () => {
@@ -57,8 +58,8 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
   };
 
   // Trou suivant. Le texte à côté reste affiché tant qu'on est sur ce trou.
-  const gapButton = $('.next-gap button', app);
-  const gapInfo = $('.next-gap span', app);
+  const gapButton = $('[data-do=gap]', app);
+  const gapInfo = $('.gap-info', app);
   let gapRun = 0;
   let gapAt = '';
   const place = () => `${side}/${moves.join(',')}`;
@@ -176,7 +177,10 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
     });
     engine.show(l);
     if (!picking()) pickAt = '';
-    app.querySelectorAll<HTMLElement>('[data-side]').forEach((a) => a.setAttribute('aria-current', String(a.dataset.side === side)));
+    const swap = `Répertoire des ${sideName(side)}, passer aux ${sideName(side === 'white' ? 'black' : 'white')}`;
+    sideButton.innerHTML = `<i class="disc ${side}"></i>${sideName(side)}`;
+    sideButton.title = swap;
+    sideButton.setAttribute('aria-label', swap);
 
     const unsaved = l.nodes.filter((n) => !n.saved).length;
     const list = l.nodes
@@ -340,9 +344,9 @@ export function repertoire(app: HTMLElement, side: Side, initial: string): View 
       const m = split(parts[2] ?? '');
       if (parts[1] !== side) {
         side = parts[1];
-        ahead = m;
         line = null;
-      } else if (!m.every((x, i) => ahead[i] === x)) ahead = m;
+      }
+      if (!m.every((x, i) => ahead[i] === x)) ahead = m;
       moves = m;
       load();
       return true;

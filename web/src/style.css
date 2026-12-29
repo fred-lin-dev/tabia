@@ -87,6 +87,7 @@ td:last-child { padding-right: 0; }
 .panel { padding: 0 1rem; min-width: 0; }
 .nav { margin: .5rem 1rem 0; }
 .nav button { flex: 1; }
+.nav [data-do=side] { flex: 1.5; padding-inline: .5rem; }
 @media (min-width: 860px) {
   .play { grid-template-columns: var(--board) var(--panel); padding: .5rem 1rem 1rem; }
   .panel { padding: 0; }
@@ -171,15 +172,15 @@ select {
 .often { flex: none; font-variant-numeric: tabular-nums; }
 
 .engine { margin-bottom: .875rem; }
-.engine-head { display: flex; align-items: center; gap: .75rem; min-height: 2.75rem; }
-.engine-head button[aria-pressed=true] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
-.engine-lines { height: 8.25rem; margin-top: .375rem; }
-.engine-lines button {
+.tools button[aria-pressed=true] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.engine { height: 8.25rem; }
+.engine[hidden] { display: block; height: 0; }
+.engine button {
   width: 100%; height: 2.75rem; padding: 0; gap: .625rem; justify-content: flex-start;
   border-color: transparent; border-radius: 0; border-top-color: var(--line); background: none; text-align: left;
 }
-.engine-lines .score { flex: none; width: 3.625rem; font-variant-numeric: tabular-nums; color: var(--muted); }
-.engine-lines .tail { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.engine .score { flex: none; width: 3.625rem; font-variant-numeric: tabular-nums; color: var(--muted); }
+.engine .tail { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 
 /* chessground décale les lettres de 24px, ce qui fait déborder la page. */
 .cg-wrap coords.files { left: 0; bottom: 0; height: auto; }
@@ -189,11 +190,13 @@ select {
 @media (min-width: 860px) { #toast { left: auto; right: 1.25rem; transform: none; } }
 
 /* Hauteur fixe : le texte change, ce qui suit ne bouge pas. */
-.next-gap { display: flex; align-items: center; gap: .75rem; height: 2.75rem; margin-bottom: .5rem; }
-.next-gap > button { flex: none; }
-.next-gap span { min-width: 0; line-height: 1.2; }
+.tools { display: flex; gap: .5rem; }
+.tools button { flex: 1 1 auto; padding-inline: .5rem; white-space: nowrap; }
+.infos { display: flex; align-items: center; justify-content: space-between; gap: .75rem; min-height: 1.75rem; margin-bottom: .125rem; font-size: .9375rem; line-height: 1.2; }
+.infos .engine-info { flex: none; }
+.infos button { min-height: 1.75rem; padding: 0; color: var(--accent); }
 
-.engine-lines strong { flex: none; }
+.engine strong { flex: none; }
 
 .badge {
   display: inline-block; margin-left: .625rem; padding: 0 .5rem; border-radius: 1rem;
@@ -221,3 +224,4 @@ piece.ghost[style*='visibility: hidden'] { transform: none !important; }
 .unfinished h2 { margin-bottom: .25rem; }
 .unfinished button { margin-bottom: 1rem; }
 .unfinished h2:last-child { margin-top: 1.5rem; }
+.nav .disc { margin: 0; }

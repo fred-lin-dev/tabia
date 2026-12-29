@@ -20,10 +20,16 @@ export type View = {
   leave?: () => void;
 };
 
+const SIDE = 'tabia.side';
+
 let view: View = {};
 
 function route() {
   const parts = location.hash.replace(/^#\/?/, '').split('/');
+  // Répertoire et Trous rouvrent la dernière couleur utilisée.
+  if ((parts[0] === 'repertoire' || parts[0] === 'trous') && (parts[1] === 'white' || parts[1] === 'black')) localStorage.setItem(SIDE, parts[1]);
+  const last = localStorage.getItem(SIDE) === 'black' ? 'black' : 'white';
+  document.querySelectorAll<HTMLAnchorElement>('[data-nav=repertoire], [data-nav=trous]').forEach((a) => (a.href = `#/${a.dataset.nav}/${last}`));
   if (view.update?.(parts)) return;
   view.leave?.();
   const app = $('#app');
