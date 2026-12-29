@@ -296,6 +296,8 @@ pub struct Gap {
     pub line: Vec<String>,
     /// Part de tes parties qui passent par là, si tu suis ton répertoire.
     pub chance: f64,
+    /// Ligne enregistrée qui s'arrête sur un coup adverse.
+    pub unfinished: bool,
     #[serde(skip)]
     best: f64,
 }
@@ -303,6 +305,8 @@ pub struct Gap {
 #[derive(Serialize)]
 pub struct Gaps {
     pub gaps: Vec<Gap>,
+    /// Autres lignes à terminer : rares, ou de fréquence inconnue (0).
+    pub unfinished: Vec<Gap>,
     /// Prochaine position dont il faut demander les statistiques.
     pub next: Option<String>,
     pub explored: usize,
@@ -331,7 +335,7 @@ pub enum Odds {
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum NextGap {
-    Found { path: Vec<String>, key: String, chance: f64 },
+    Found { path: Vec<String>, key: String, chance: f64, unfinished: bool },
     /// Il faut d'abord les statistiques de cette position.
     Need(String),
     Nothing,
@@ -890,10 +894,18 @@ impl Core {
         }
 
         let parents = graph.parents();
+        // Un mat ou un pat n'attend pas de réponse.
+        let playable = |k: &str| chess::from_key(k).is_ok_and(|pos| !chess::dests(&pos).is_empty());
+        let open: HashSet<&str> = parents
+            .keys()
+            .copied()
+            .filter(|k| chess::turn_of(k) == side && graph.moves(k).is_empty() && playable(k))
+            .collect();
         let mut found: HashMap<&str, Gap> = HashMap::new();
         let gap = |key: &str, chance: f64, steps: Vec<(String, String)>| {
             let (path, line) = steps.into_iter().unzip();
-            Gap { key: key.to_string(), path, line, chance, best: chance }
+            let unfinished = open.contains(key);
+            Gap { key: key.to_string(), path, line, chance, unfinished, best: chance }
         };
         let mut merge = |to, gap: Gap| match found.get_mut(to) {
             Some(g) => {
@@ -911,7 +923,7 @@ impl Core {
         for (&key, &p) in &reach {
             if chess::turn_of(key) == side {
                 // Position enregistrée où ta réponse manque.
-                if graph.moves(key).is_empty() {
+                if open.contains(key) || key == start && graph.moves(key).is_empty() {
                     merge(key, gap(key, p, shortest_path(key, &parents)));
                 }
                 continue;
@@ -935,9 +947,17 @@ impl Core {
         let mut odds: HashMap<String, f64> = reach.iter().map(|(k, p)| (k.to_string(), *p)).collect();
         odds.extend(found.values().map(|g| (g.key.clone(), g.chance)));
         let mut gaps: Vec<Gap> = found.into_values().filter(|g| g.chance >= min).collect();
-        gaps.sort_by(|a, b| b.chance.total_cmp(&a.chance).then_with(|| a.path.cmp(&b.path)));
+        let listed: HashSet<&str> = gaps.iter().map(|g| g.key.as_str()).collect();
+        let mut unfinished: Vec<Gap> = open
+            .iter()
+            .filter(|k| !listed.contains(*k))
+            .map(|k| gap(k, odds.get(*k).copied().unwrap_or(0.0), shortest_path(k, &parents)))
+            .collect();
+        for list in [&mut gaps, &mut unfinished] {
+            list.sort_by(|a, b| b.chance.total_cmp(&a.chance).then_with(|| a.path.cmp(&b.path)));
+        }
         let next = most_likely(&unknown, |_| true).map(|(k, _)| k.clone());
-        Gaps { gaps, next, explored, unknown, odds }
+        Gaps { gaps, unfinished, next, explored, unknown, odds }
     }
 
     /// Fréquence d'une ligne, enregistrée ou non. Passé le seuil d'une partie
@@ -999,9 +1019,10 @@ impl Core {
         for depth in (0..line.len()).rev() {
             let below = self.paths_from(&graph, &line[depth]);
             // Les trous sont déjà triés du plus fréquent au plus rare.
-            let best = all.gaps.iter().find(|g| {
+            let wanted = |g: &&Gap| {
                 below.contains_key(&g.key) && g.key != here && !skip.contains(&g.key)
-            });
+            };
+            let best = all.gaps.iter().find(wanted);
             // Un trou est au plus aussi fréquent que la position dont il part :
             // inutile d'attendre les positions plus rares que le meilleur trouvé.
             let need = most_likely(&all.unknown, |k| below.contains_key(k))
@@ -1009,10 +1030,12 @@ impl Core {
             if let Some((k, _)) = need {
                 return Ok(NextGap::Need(k.clone()));
             }
-            if let Some(g) = best {
+            // Les lignes rares à terminer viennent après les vrais trous de la branche.
+            if let Some(g) = best.or_else(|| all.unfinished.iter().find(wanted)) {
                 let mut path: Vec<String> = played[..depth].iter().map(|p| p.uci.clone()).collect();
                 path.extend(below[&g.key].iter().cloned());
-                return Ok(NextGap::Found { path, key: g.key.clone(), chance: g.chance });
+                let (chance, unfinished) = (g.chance, g.unfinished);
+                return Ok(NextGap::Found { path, key: g.key.clone(), chance, unfinished });
             }
         }
         Ok(NextGap::Nothing)
@@ -1650,6 +1673,30 @@ mod tests {
     }
 
     #[test]
+    fn a_line_left_on_their_move_is_never_forgotten() {
+        let mut s = Core::default();
+        add(&mut s, Side::White, "d2d4 d7d5 c2c4");
+        add(&mut s, Side::White, "d2d4 h7h5");
+        add(&mut s, Side::White, "f2f3 e7e5 g2g4 d8h4"); // mat : rien à répondre
+        let left = |g: &Gaps| g.unfinished.iter().map(|g| g.line.join(" ")).collect::<Vec<_>>();
+        let next = |s: &Core, skip: &[String]| s.next_gap(Side::White, &uci("d2d4 d7d5 c2c4"), 20, skip, true).unwrap();
+        // Même sans statistiques.
+        assert_eq!(left(&s.gaps(Side::White, 20)), ["d4 h5"]);
+        let NextGap::Found { path, key, unfinished, .. } = next(&s, &[]) else { panic!() };
+        assert_eq!((path.join(" ").as_str(), unfinished), ("d2d4 h7h5", true));
+        assert_eq!(next(&s, &[key]), NextGap::Nothing);
+        // Fréquente, elle rejoint les autres trous, sans doublon.
+        stats(&mut s, "d2d4", 1000, &[("d7d5", 500), ("h7h5", 400)]);
+        let g = s.gaps(Side::White, 20);
+        assert!(left(&g).is_empty() && g.gaps.iter().any(|g| g.unfinished && g.line == ["d4", "h5"]));
+        stats(&mut s, "d2d4", 1000, &[("d7d5", 500), ("h7h5", 1)]);
+        assert_eq!(left(&s.gaps(Side::White, 20)), ["d4 h5"]);
+        // Terminée, elle disparaît.
+        add(&mut s, Side::White, "d2d4 h7h5 e2e4");
+        assert!(left(&s.gaps(Side::White, 20)).is_empty());
+    }
+
+    #[test]
     fn a_line_tells_when_it_becomes_rare() {
         let mut s = Core::default();
         add(&mut s, Side::White, "d2d4 d7d5 c2c4 e7e6 b1c3");
@@ -1714,6 +1761,7 @@ mod tests {
             path: uci("d2d4 d7d5 c2c4 d5c4"),
             key: s.line(Side::White, &uci("d2d4 d7d5 c2c4 d5c4")).unwrap().key,
             chance: 0.1,
+            unfinished: false,
         });
         // Les trous passés ne reviennent pas ; la branche finie, on en sort.
         let keys: Vec<String> = [at, "d2d4 d7d5 c2c4 d5c4"]

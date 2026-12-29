@@ -67,13 +67,18 @@ export interface ImportReport {
   ambiguous: number;
 }
 
+/** `unfinished` : ligne enregistrée qui s'arrête sur un coup adverse. */
+export interface Gap { path: string[]; line: string[]; chance: number; unfinished: boolean }
+
 export interface Gaps {
-  gaps: { path: string[]; line: string[]; chance: number }[];
+  gaps: Gap[];
+  /** Autres lignes à terminer. Fréquence 0 : inconnue. */
+  unfinished: Gap[];
   next: string | null;
   explored: number;
 }
 
-export type NextGap = 'nothing' | { need: string } | { found: { path: string[]; key: string; chance: number } };
+export type NextGap = 'nothing' | { need: string } | { found: { path: string[]; key: string; chance: number; unfinished: boolean } };
 
 export type Odds = 'unknown' | { need: string } | { known: { chance: number; at_most: boolean; crossed: number | null } };
 

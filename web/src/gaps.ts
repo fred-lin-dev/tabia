@@ -1,4 +1,4 @@
-import { api, type Gaps, type Side } from './api';
+import { api, type Gap, type Gaps, type Side } from './api';
 import { cachedStats, connected, fetchStats, LEVELS, login, LoginNeeded, logout, TooFast } from './lichess';
 import type { View } from './main';
 import { $, esc, moveNumber, moveText, plural, report, sideName } from './ui';
@@ -6,6 +6,8 @@ import { $, esc, moveNumber, moveText, plural, report, sideName } from './ui';
 const LEVEL = 'tabia.gaps.level';
 const ONE_IN = 'tabia.gaps.onein';
 const PAGE = 50;
+/** Lignes à terminer montrées d'abord : les trous restent visibles dessous. */
+const FEW = 5;
 
 function settings() {
   const level = localStorage.getItem(LEVEL) ?? '';
@@ -80,7 +82,8 @@ export async function nextGap(side: Side, moves: string[], say: (text: string) =
       passed.clear();
     } else if ('found' in g) {
       passed.add(g.found.key);
-      return { path: g.found.path, often: often(g.found.chance) };
+      const { path, chance, unfinished } = g.found;
+      return { path, often: [unfinished ? 'Ligne à terminer' : '', chance ? often(chance) : ''].filter(Boolean).join(', ') };
     } else {
       say('Recherche…');
       try {
@@ -120,10 +123,13 @@ export function gaps(app: HTMLElement, side: Side): View {
       <label>Réponses vues dans<select name="onein">${[20, 50, 100, 200].map((n) => `<option value="${n}" ${n === oneIn ? 'selected' : ''}>1 partie sur ${n}</option>`).join('')}</select></label>
     </div>
     <div class="status" role="status"></div>
+    <section class="unfinished"></section>
     <ol class="gaps"></ol>
     <div class="foot"></div>`;
   const status = $('.status', app);
-  const list = $('.gaps', app);
+  const list = $('ol.gaps', app);
+  const todo = $('.unfinished', app);
+  let allTodo = false;
   const foot = $('.foot', app);
 
   $<HTMLSelectElement>('[name=level]', app).onchange = (e) => {
@@ -147,7 +153,7 @@ export function gaps(app: HTMLElement, side: Side): View {
       for (;;) {
         const g = api.gaps(side, oneIn);
         show(g);
-        if (!g.next) return say(g.gaps.length ? '' : 'done', g);
+        if (!g.next) return say(g.gaps.some((x) => !x.unfinished) ? '' : 'done', g);
         if (!connected()) return askLogin();
         say('busy', g);
         try {
@@ -176,7 +182,7 @@ export function gaps(app: HTMLElement, side: Side): View {
     status.innerHTML =
       state === 'busy' ? `<p class="muted">Recherche en cours, ${seen}…</p>`
       : state === 'done' ? `<p>Aucun trou à ce niveau. Pour aller plus loin, choisis des réponses plus rares.</p>`
-      : `<p class="muted">${plural(g.gaps.length, 'trou')}, ${seen}. Les plus fréquents d’abord.</p>`;
+      : `<p class="muted">${plural(g.gaps.filter((x) => !x.unfinished).length, 'trou')}, ${seen}. Les plus fréquents d’abord.</p>`;
   }
 
   function askLogin() {
@@ -185,16 +191,33 @@ export function gaps(app: HTMLElement, side: Side): View {
     $('button', status).onclick = () => login().catch(report);
   }
 
+  function row(x: Gap) {
+    const ply = x.line.length - 1;
+    const before = x.line.slice(0, -1).map((m, i) => `${moveNumber(i)} ${moveText(m)}`).join(' ');
+    const last = x.line.length ? `${ply % 2 ? '' : moveNumber(ply)} <strong>${moveText(x.line[ply])}</strong>` : '<strong>Ton premier coup</strong>';
+    return `<li><a href="#/repertoire/${side}/${x.path.join(',')}">
+      <span class="line">${before} ${last}</span>
+      <span class="often">${x.chance ? often(x.chance) : ''}</span></a></li>`;
+  }
+
   function show(g: Gaps) {
-    list.innerHTML = g.gaps.slice(0, shown).map((x) => {
-      const ply = x.line.length - 1;
-      const before = x.line.slice(0, -1).map((m, i) => `${moveNumber(i)} ${moveText(m)}`).join(' ');
-      const last = x.line.length ? `${ply % 2 ? '' : moveNumber(ply)} <strong>${moveText(x.line[ply])}</strong>` : '<strong>Ton premier coup</strong>';
-      return `<li><a href="#/repertoire/${side}/${x.path.join(',')}">
-        <span class="line">${before} ${last}</span>
-        <span class="often">${often(x.chance)}</span></a></li>`;
-    }).join('');
-    const more = g.gaps.length - shown;
+    const holes = g.gaps.filter((x) => !x.unfinished);
+    const open = [...g.gaps.filter((x) => x.unfinished), ...g.unfinished];
+    const few = allTodo ? open : open.slice(0, FEW);
+    todo.innerHTML = open.length
+      ? `<h2>${plural(open.length, 'ligne')} à terminer</h2>
+        <p class="muted">Elles s’arrêtent sur un coup adverse, sans ta réponse.</p>
+        <ul class="gaps">${few.map(row).join('')}</ul>
+        ${open.length > few.length ? `<button>Voir les ${open.length} lignes</button>` : ''}
+        ${holes.length ? '<h2>Réponses à prévoir</h2>' : ''}`
+      : '';
+    const all = todo.querySelector('button');
+    if (all) all.onclick = () => {
+      allTodo = true;
+      show(g);
+    };
+    list.innerHTML = holes.slice(0, shown).map(row).join('');
+    const more = holes.length - shown;
     foot.innerHTML = `${more > 0 ? `<button data-do="more">Voir ${plural(Math.min(more, PAGE), 'trou')} de plus</button>` : ''}
       ${connected() ? '<button class="quiet" data-do="logout">Déconnecter Lichess</button>' : ''}`;
     foot.querySelectorAll<HTMLElement>('button').forEach((b) => (b.onclick = () => {

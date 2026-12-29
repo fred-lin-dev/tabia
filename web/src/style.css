@@ -218,3 +218,6 @@ select {
 piece.ghost[style*='visibility: hidden'] { transform: none !important; }
 
 .badge.rare { background: var(--rare); }
+.unfinished h2 { margin-bottom: .25rem; }
+.unfinished button { margin-bottom: 1rem; }
+.unfinished h2:last-child { margin-top: 1.5rem; }

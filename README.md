@@ -34,6 +34,9 @@ de tes parties qui arrivent à chaque position. Une réponse qui rejoint une
 position déjà préparée n'est pas un trou. Les statistiques sont gardées 90 jours
 sur l'appareil et ne sont pas synchronisées.
 
+Les **lignes à terminer** sont celles que tu as enregistrées jusqu'à un coup
+adverse, sans ta réponse. Elles sont listées même rares, et sans connexion.
+
 ## Clavier
 
 Dans le répertoire, ← et → parcourent la ligne. Quand plusieurs coups sont
